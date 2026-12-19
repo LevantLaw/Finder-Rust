@@ -1,0 +1,28 @@
+[package]
+name = "preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+flate2 = "1.1"
+quick-xml = "0.42"
+serde_json.workspace = true
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+
+[[test]]
+name = "mindmap"
+path = "../tests/preview/mindmap.rs"
+
+[[test]]
+name = "office"
+path = "../tests/preview/office.rs"
+
+[[test]]
+name = "preview"
+path = "../tests/preview/preview.rs"

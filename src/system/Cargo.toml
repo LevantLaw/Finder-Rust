@@ -1,0 +1,25 @@
+[package]
+name = "system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[[test]]
+name = "bridge"
+path = "../tests/system/bridge.rs"
+
+[[test]]
+name = "system"
+path = "../tests/system/system.rs"

@@ -1,0 +1,18 @@
+[package]
+name = "tags"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "tags"
+path = "../tests/tags/tags.rs"

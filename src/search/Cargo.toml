@@ -1,0 +1,20 @@
+[package]
+name = "search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+flate2 = "1.1"
+notify = "9"
+rusqlite.workspace = true
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+
+[[test]]
+name = "search"
+path = "../tests/search/search.rs"

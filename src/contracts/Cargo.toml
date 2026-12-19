@@ -1,0 +1,18 @@
+[package]
+name = "contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde.workspace = true
+specta.workspace = true
+thiserror.workspace = true
+
+[[test]]
+name = "contracts"
+path = "../tests/contracts/contracts.rs"

@@ -1,0 +1,20 @@
+[package]
+name = "rename"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[[test]]
+name = "rename"
+path = "../tests/rename/rename.rs"

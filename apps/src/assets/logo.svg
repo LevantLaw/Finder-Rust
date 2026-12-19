@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Finder-Rust">
+  <defs>
+    <clipPath id="iconClip">
+      <rect x="176" y="174" width="668" height="625" rx="155" />
+    </clipPath>
+    <linearGradient id="bgGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#012ab6" />
+      <stop offset="0.25" stop-color="#0150e6" />
+      <stop offset="0.5" stop-color="#199aff" />
+      <stop offset="0.75" stop-color="#60c0fd" />
+      <stop offset="1" stop-color="#8fd4fe" />
+    </linearGradient>
+    <linearGradient id="folderGrad" x1="0.08" y1="0" x2="0.22" y2="1">
+      <stop offset="0" stop-color="#9be8ff" />
+      <stop offset="0.18" stop-color="#62cbff" />
+      <stop offset="0.42" stop-color="#2f9dfd" />
+      <stop offset="0.68" stop-color="#1266ef" />
+      <stop offset="1" stop-color="#0034bd" />
+    </linearGradient>
+    <linearGradient id="folderRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d6f5ff" stop-opacity="0.75" />
+      <stop offset="0.5" stop-color="#8ad9ff" stop-opacity="0.2" />
+      <stop offset="1" stop-color="#0034bd" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="panelGrad" x1="0.85" y1="0" x2="0.15" y2="1">
+      <stop offset="0" stop-color="#ffffff" />
+      <stop offset="0.35" stop-color="#f0f7fe" />
+      <stop offset="0.62" stop-color="#d4e8fd" />
+      <stop offset="0.84" stop-color="#a3cdfd" />
+      <stop offset="1" stop-color="#5fa6fe" />
+    </linearGradient>
+    <radialGradient id="panelGlow" cx="0.72" cy="0.12" r="0.7">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9" />
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.2" />
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+    <filter id="iconShadow" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1224" height="1224" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="27" result="blur" />
+      <feOffset in="blur" dx="0" dy="38" result="offset" />
+      <feFlood flood-color="#4a66c4" flood-opacity="0.32" result="color" />
+      <feComposite in="color" in2="offset" operator="in" result="shadow" />
+      <feMerge>
+        <feMergeNode in="shadow" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <filter id="panelShadow" filterUnits="userSpaceOnUse" x="150" y="280" width="760" height="580" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14" result="blur" />
+      <feOffset in="blur" dx="-10" dy="16" result="offset" />
+      <feFlood flood-color="#0035b8" flood-opacity="0.45" result="color" />
+      <feComposite in="color" in2="offset" operator="in" result="shadow" />
+      <feMerge>
+        <feMergeNode in="shadow" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#iconShadow)">
+    <g transform="translate(-117.1018 -129.4016) scale(1.233533 1.3184)">
+      <g clip-path="url(#iconClip)">
+        <rect x="176" y="174" width="668" height="625" fill="url(#bgGrad)" />
+        <path
+          d="M 160 820 V 242 H 430 C 458 242 474 251 489 274 C 505 298 523 310 554 310 H 776 C 802 310 816 326 816 354 V 820 Z"
+          fill="url(#folderGrad)"
+        />
+        <path
+          d="M 160 242 H 430 C 458 242 474 251 489 274 C 505 298 523 310 554 310 H 776 C 802 310 816 326 816 354"
+          fill="none"
+          stroke="url(#folderRim)"
+          stroke-width="6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <g filter="url(#panelShadow)">
+          <path
+            d="M 244 720 V 600 C 244 560 252 530 266 500 C 282 460 312 425 366 400 C 430 370 520 352 620 342 C 690 335 760 334 792 340 C 822 345 844 372 844 412 V 799 H 340 C 285 799 244 760 244 704 Z"
+            fill="url(#panelGrad)"
+          />
+          <path
+            d="M 244 720 V 600 C 244 560 252 530 266 500 C 282 460 312 425 366 400 C 430 370 520 352 620 342 C 690 335 760 334 792 340 C 822 345 844 372 844 412 V 799 H 340 C 285 799 244 760 244 704 Z"
+            fill="url(#panelGlow)"
+          />
+        </g>
+        <rect x="409" y="478" width="46" height="93" rx="23" fill="#24324d" />
+        <rect x="648" y="465" width="47" height="93" rx="23.5" fill="#24324d" />
+        <path d="M 486 604 C 505 631 532 641 556 641 C 583 641 607 627 623 599" fill="none" stroke="#24324d" stroke-width="18.5" stroke-linecap="round" />
+      </g>
+    </g>
+  </g>
+</svg>

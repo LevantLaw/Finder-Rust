@@ -1,0 +1,50 @@
+[package]
+name = "fs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+serde_json.workspace = true
+notify = "9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSFileManager", "NSURL", "NSString", "NSError"] }
+
+[[test]]
+name = "list_dir"
+path = "../tests/fs-core/list_dir.rs"
+
+[[test]]
+name = "ops"
+path = "../tests/fs-core/ops.rs"
+
+[[test]]
+name = "sorting"
+path = "../tests/fs-core/sorting.rs"
+
+[[test]]
+name = "perf_100k"
+path = "../tests/fs-core/perf_100k.rs"
+
+[[test]]
+name = "sidebar"
+path = "../tests/fs-core/sidebar.rs"
+
+[[test]]
+name = "tasks"
+path = "../tests/fs-core/tasks.rs"
+
+[[test]]
+name = "trash"
+path = "../tests/fs-core/trash.rs"
+
+[[test]]
+name = "watch"
+path = "../tests/fs-core/watch.rs"

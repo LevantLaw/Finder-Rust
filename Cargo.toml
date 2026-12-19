@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+  "src/contracts",
+  "src/icons",
+  "src/fs-core",
+  "src/settings",
+  "src/preview",
+  "src/search",
+  "src/tags",
+  "src/rename",
+  "src/network",
+  "src/delivery",
+  "src/system",
+  "src/conversion",
+  "src/migrate",
+  "src/tests/integration",
+  "apps/src-tauri",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+tauri = { version = "2" }
+tauri-build = { version = "2" }
+thiserror = "2"
+rusqlite = "0.44"
+
+contracts = { path = "src/contracts" }
+icons = { path = "src/icons" }
+fs-core = { path = "src/fs-core" }
+preview = { path = "src/preview" }
+search = { path = "src/search" }
+tags = { path = "src/tags" }
+settings = { path = "src/settings" }
+rename = { path = "src/rename" }
+network = { path = "src/network" }
+delivery = { path = "src/delivery" }
+system = { path = "src/system" }
+conversion = { path = "src/conversion" }
+migrate = { path = "src/migrate" }

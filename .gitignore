@@ -1,0 +1,50 @@
+.claude/
+.node_modules/
+.pnpm-store/
+
+/target
+/apps/node_modules
+/apps/dist
+/apps/src-tauri/target
+/apps/src-tauri/gen
+.DS_Store
+
+/apps/src-tauri/resources/bridges
+
+# Signing and secrets
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.pem
+*.key
+.env
+.env.*
+.cargo/credentials
+.cargo/credentials.toml
+.netrc
+
+# Build and release artifacts
+*.dmg
+*.app
+*.zip
+*.tar.gz
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Local data
+*.sqlite
+*.db
+*.db-wal
+*.db-shm
+*.local
+
+# Editor and system
+.idea/
+.vscode/
+*.swp
+Thumbs.db

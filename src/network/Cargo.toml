@@ -1,0 +1,20 @@
+[package]
+name = "network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+serde.workspace = true
+ssh2 = { version = "0.9", features = ["vendored-openssl"] }
+sha2 = "0.10"
+serde_json.workspace = true
+
+[[test]]
+name = "network"
+path = "../tests/network/network.rs"

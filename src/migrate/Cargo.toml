@@ -1,0 +1,18 @@
+[package]
+name = "migrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "migrate"
+path = "../tests/migrate/migrate.rs"
