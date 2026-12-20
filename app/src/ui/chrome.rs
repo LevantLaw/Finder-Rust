@@ -374,7 +374,6 @@ impl FinderApp {
             .bg(theme.background)
             .drag_window()
             .children_with_response(|ui| {
-                ui.text("Finder").font_medium().muted();
                 ui.spacer();
                 // 任务入口：与原版标题栏一致放在右侧，活动任务数用徽标显示。
                 let task_icon = glyph_for(ui, "list", theme.font_size + 3.0);
@@ -614,6 +613,15 @@ impl FinderApp {
             }
             disks.push(disk.clone());
         }
+        // 挂载的磁盘映像（dmg、iso 等）单独放进「挂载」分组，磁盘分组只留真实卷。
+        let disk_images: Vec<contracts::DiskInfo> = disks
+            .iter()
+            .filter(|disk| disk.is_disk_image)
+            .cloned()
+            .collect();
+        disks.retain(|disk| !disk.is_disk_image);
+        let container_mounts = self.container_mounts.clone();
+        let mut container_ejects: Vec<String> = Vec::new();
         let mut clouds: Vec<(String, String)> = Vec::new();
         let icloud = Path::new(&home).join("Library/Mobile Documents/com~apple~CloudDocs");
         if icloud.is_dir() {
@@ -641,6 +649,7 @@ impl FinderApp {
         let mut favorite_drops: Vec<(String, bool, DragPaths)> = Vec::new();
         let mut favorite_reorders: Vec<(String, String, bool)> = Vec::new();
         let mut unpin_requests: Vec<String> = Vec::new();
+        let mut eject_requests: Vec<String> = Vec::new();
         let mut workspace_current = self.window.workspace;
         let mounts = self.network.mounts.clone();
         let mount_icons = self.mount_icons.clone();
@@ -659,9 +668,8 @@ impl FinderApp {
                 .w_fill()
                 .h_fill()
                 .p(8)
-                .mx(4)
-                .mt(4)
-                .rounded_t_lg()
+                .m(8)
+                .rounded_lg()
                 .gap(2)
                 .bg(theme.muted.alpha(0.45))
                 .children(|ui| {
@@ -676,70 +684,55 @@ impl FinderApp {
                                     // 固定文件夹用放大版文件夹字形，视觉尺寸与其它预设图标一致。
                                     let icon_name = if pinned { "folder-sidebar" } else { icon };
                                     ui.stack().w_fill().children(|ui| {
+                                        let mut unpin_clicked = false;
+                                        let glyph = glyph_for(ui, icon_name, theme.font_size + 3.0);
                                         let response = if pinned {
-                                            let (item, _) = ui
-                                                .row()
-                                                .w_fill()
-                                                .items_center()
-                                                .gap(2)
-                                                .children_with_response(|ui| {
-                                                    let icon = glyph_for(
-                                                        ui,
-                                                        icon_name,
-                                                        theme.font_size + 3.0,
-                                                    );
-                                                    let item = ui
-                                                        .sidebar_item(
-                                                            &mut current,
-                                                            path.clone(),
-                                                            label.as_str(),
-                                                        )
-                                                        .icon(icon)
-                                                        .response();
-                                                    if item.clicked() {
-                                                        leave_for_favorite = true;
-                                                    }
-                                                    let unpin_icon = glyph_for_color(
-                                                        ui,
-                                                        "pin-off",
-                                                        theme.muted_foreground,
-                                                        14.0,
-                                                    );
-                                                    if ui
-                                                        .button("")
-                                                        .icon(unpin_icon)
-                                                        .small()
-                                                        .ghost()
-                                                        .aria_label(tr0("sidebar.unpin"))
-                                                        .clicked()
-                                                    {
-                                                        unpin_requests.push(path.clone());
-                                                    }
-                                                    item
-                                                });
-                                            item
-                                        } else {
-                                            let icon =
-                                                glyph_for(ui, icon_name, theme.font_size + 3.0);
-                                            let response = ui
+                                            let unpin_icon = glyph_for_color(
+                                                ui,
+                                                "pin-off",
+                                                theme.muted_foreground,
+                                                14.0,
+                                            );
+                                            let item = ui
                                                 .sidebar_item(
                                                     &mut current,
                                                     path.clone(),
                                                     label.as_str(),
                                                 )
-                                                .icon(icon)
+                                                .icon(glyph)
+                                                .action(
+                                                    unpin_icon,
+                                                    tr0("sidebar.unpin"),
+                                                    &mut unpin_clicked,
+                                                )
                                                 .response();
-                                            if response.clicked() {
+                                            if item.clicked() {
                                                 leave_for_favorite = true;
                                             }
-                                            response
+                                            item
+                                        } else {
+                                            let item = ui
+                                                .sidebar_item(
+                                                    &mut current,
+                                                    path.clone(),
+                                                    label.as_str(),
+                                                )
+                                                .icon(glyph)
+                                                .response();
+                                            if item.clicked() {
+                                                leave_for_favorite = true;
+                                            }
+                                            item
                                         };
-                                        if !draggable {
-                                            return;
+                                        if unpin_clicked {
+                                            unpin_requests.push(path.clone());
                                         }
-                                        ui.drag_source(&response, || FavoriteDrag {
-                                            token: token.clone(),
-                                        });
+                                        if draggable {
+                                            ui.drag_source(&response, || FavoriteDrag {
+                                                token: token.clone(),
+                                            });
+                                        }
+                                        // 每一行（包括工作台）都可作为拖动目标，首尾行也画插入线。
                                         let mut after_opt = None;
                                         let reorder_payload = {
                                             let mut reorder =
@@ -886,6 +879,79 @@ impl FinderApp {
                                 collapse_updates.push(("locations".to_owned(), open));
                             }
 
+                            // 没有挂载项时整组不显示；有镜像或容器运行时挂载时才出现。
+                            if !disk_images.is_empty() || !container_mounts.is_empty() {
+                                let initial = !collapsed.get("mounts").copied().unwrap_or(false);
+                                let mut open = initial;
+                                sidebar_section(ui, tr0("sidebar.mounts"), &mut open, |ui| {
+                                    for disk in &disk_images {
+                                        let icon =
+                                            glyph_for(ui, "disk-image", theme.font_size + 3.0);
+                                        let eject_icon = glyph_for_color(
+                                            ui,
+                                            "eject",
+                                            theme.muted_foreground,
+                                            14.0,
+                                        );
+                                        let mut eject_clicked = false;
+                                        let response = ui
+                                            .sidebar_item(
+                                                &mut current,
+                                                disk.path.clone(),
+                                                disk.name.clone(),
+                                            )
+                                            .icon(icon)
+                                            .action(
+                                                eject_icon,
+                                                tr0("disk-eject"),
+                                                &mut eject_clicked,
+                                            )
+                                            .response();
+                                        if eject_clicked {
+                                            eject_requests.push(disk.path.clone());
+                                        }
+                                        if response.clicked() {
+                                            leave_for_favorite = true;
+                                        }
+                                    }
+                                    for mount in &container_mounts {
+                                        let icon =
+                                            glyph_for(ui, "disk-image", theme.font_size + 3.0);
+                                        let eject_icon = glyph_for_color(
+                                            ui,
+                                            "eject",
+                                            theme.muted_foreground,
+                                            14.0,
+                                        );
+                                        let mut eject_clicked = false;
+                                        let value = mount
+                                            .path
+                                            .clone()
+                                            .unwrap_or_else(|| format!("container:{}", mount.app));
+                                        let response = ui
+                                            .sidebar_item(&mut current, value, mount.name.as_str())
+                                            .icon(icon)
+                                            .action(
+                                                eject_icon,
+                                                tr0("disk-eject"),
+                                                &mut eject_clicked,
+                                            )
+                                            .response();
+                                        if eject_clicked {
+                                            container_ejects.push(mount.app.clone());
+                                        }
+                                        if response.clicked() {
+                                            if let Some(path) = &mount.path {
+                                                open_mount = Some(path.clone());
+                                            }
+                                        }
+                                    }
+                                });
+                                if open != initial {
+                                    collapse_updates.push(("mounts".to_owned(), open));
+                                }
+                            }
+
                             let initial = !collapsed.get("workspaces").copied().unwrap_or(false);
                             let mut open = initial;
                             sidebar_section(ui, tr0("sidebar.workspaces"), &mut open, |ui| {
@@ -989,6 +1055,12 @@ impl FinderApp {
         }
         for path in unpin_requests {
             self.toggle_pin(&path);
+        }
+        for path in eject_requests {
+            self.spawn_disk_eject(path);
+        }
+        for app in container_ejects {
+            std::thread::spawn(move || crate::logic::sidebar::quit_container_runtime(&app));
         }
         if let Some(mount_point) = open_mount {
             self.window.workspace = None;

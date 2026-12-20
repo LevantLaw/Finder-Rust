@@ -1959,6 +1959,7 @@ toolbar-more-view = 视图
 toolbar-more-tools = 工具
 sidebar-favorites = 常用位置
 sidebar-locations = 磁盘
+sidebar-mounts = 挂载
 home-recentPaths = 最近打开的路径
 home-recentFiles = 最近打开的文件
 home-recentDownloads = 最近的下载
@@ -2352,6 +2353,9 @@ settings-font-size-small = 小
 settings-font-size-standard = 标准
 settings-font-size-large = 大
 settings-font-size-xlarge = 特大
+settings-font-ui-size = 界面字体大小
+settings-font-icon-size = 图标名称大小
+settings-font-size-unit = 单位为像素（px），修改后立即生效。
 settings-font-system = 系统默认
 storage-degraded = 存储不可用，已临时改用内存：{ $arg0 }
 

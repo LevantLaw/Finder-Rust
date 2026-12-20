@@ -609,6 +609,10 @@ impl FinderApp {
                             self.info.volume = None;
                             self.info.open_error = None;
                             self.reload_all_panes();
+                            self.spawn_home_load();
+                            if self.tools_loaded {
+                                self.spawn_disk_load();
+                            }
                         }
                         Err(error) => {
                             self.info.open_error = Some(error.message);

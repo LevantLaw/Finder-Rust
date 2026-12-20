@@ -83,7 +83,7 @@ use crate::state::{
     SystemOpenKind, TaskActionKind, ToolsAction, ToolsState, ToolsTab, UiSlot, ViewEntry,
     WindowContext, WindowState, INCOMING_POLL_INTERVAL,
 };
-use crate::theme::{self, appearance_from, scheme_from, FontSizeTier};
+use crate::theme::{self, appearance_from, scheme_from};
 use crate::views::{self, ViewCtx, ViewExtras};
 use crate::workspace::delivery_ui;
 use crate::workspace::home_ui::{self, HomeView};
@@ -128,7 +128,10 @@ pub struct FinderApp {
     /// 同名字段当前属于哪个窗口；`None` 表示没有活动上下文。
     scratch_owner: Option<Window>,
     appearance: Appearance,
-    tier: FontSizeTier,
+    /// 界面字体大小（像素）。
+    ui_font_size: u32,
+    /// 图标名称大小（像素）。
+    icon_label_size: u32,
     font_family: String,
     language: String,
     images: ImageCache,
@@ -146,6 +149,10 @@ pub struct FinderApp {
     task_snapshots: Vec<TaskSnapshot>,
     next_poll_at: Option<Duration>,
     last_elapsed: Duration,
+    /// 下一次重新扫描磁盘与容器运行时的到期时间（`last_elapsed` 口径）。
+    next_disk_refresh_at: Duration,
+    /// 正在运行的容器运行时，侧栏「挂载」分组的动态条目。
+    container_mounts: Vec<crate::logic::sidebar::ContainerMount>,
     latest_op: std::collections::HashMap<OpSlot, u64>,
     pending_toasts: Vec<PendingToast>,
     /// 对话框占用时到达的粘贴冲突检查结果，等对话框关闭后依次处理。
@@ -171,7 +178,7 @@ pub struct FinderApp {
     settings_dialog_open: bool,
     /// 快捷键映射缓存变化后，下一帧需要推给 `ui.set_keymap`。
     keymap_dirty: bool,
-    /// 字号回滚后，下一帧需要按 `self.tier` 重推主题。
+    /// 字号回滚后，下一帧需要按当前字号重推主题。
     themes_dirty: bool,
     /// 主题保存后下一帧要推给 `ui.set_appearance` 的外观。
     pending_appearance: Option<Appearance>,
@@ -363,7 +370,7 @@ impl FinderApp {
                 .map(|theme| theme.color_scheme)
                 .unwrap_or(ColorScheme::System),
         );
-        let tier = theme::read_font_size(services.settings.as_ref());
+        let (ui_font_size, icon_label_size) = theme::read_font_sizes(services.settings.as_ref());
         let thumbnail_settings = images::read_thumbnail_settings(services.settings.as_ref());
         let settings_version = services.settings_version();
         let font_family = services
@@ -385,7 +392,8 @@ impl FinderApp {
             hide_on_close: HashSet::new(),
             scratch_owner: Some(Window::MAIN),
             appearance,
-            tier,
+            ui_font_size,
+            icon_label_size,
             font_family,
             language,
             images: ImageCache::new(images::MAX_CACHE_BYTES),
@@ -403,6 +411,8 @@ impl FinderApp {
             task_snapshots: Vec::new(),
             next_poll_at: None,
             last_elapsed: Duration::ZERO,
+            next_disk_refresh_at: Duration::from_secs(2),
+            container_mounts: Vec::new(),
             latest_op: std::collections::HashMap::new(),
             pending_toasts: Vec::new(),
             pending_conflicts: std::collections::VecDeque::new(),
@@ -533,7 +543,7 @@ impl FinderApp {
     }
 
     pub fn options(&self) -> Options {
-        let (light, dark) = theme::themes(self.tier);
+        let (light, dark) = theme::themes(self.ui_font_size);
         Options::new("Finder")
             .size(1100, 700)
             .appearance(self.appearance)
@@ -743,6 +753,11 @@ impl FinderApp {
         self.info.volume = volume;
     }
 
+    /// 测试用访问器：替换主页磁盘列表（侧栏「磁盘」「挂载」分组的数据源）。
+    pub fn debug_set_home_disks(&mut self, disks: Vec<contracts::DiskInfo>) {
+        self.home.disks = disks;
+    }
+
     // ---------- 目录加载与事件 ----------
 
     // ---------- 启动恢复与目录偏好 ----------
@@ -784,6 +799,13 @@ impl App for FinderApp {
         self.maybe_load_network();
         self.maybe_load_mounts();
         self.maybe_load_status_disks();
+        // 挂载是动态的：定时重扫磁盘与容器运行时，让 dmg/iso 和 Docker 类应用出现或退出后
+        // 侧栏「挂载」分组自动出现、更新或消失。
+        if self.last_elapsed >= self.next_disk_refresh_at {
+            self.next_disk_refresh_at = self.last_elapsed + Duration::from_secs(2);
+            self.container_mounts = crate::logic::sidebar::detect_container_mounts();
+            self.spawn_disk_load();
+        }
         self.maybe_parse_mount(ui);
         self.maybe_load_tools();
         self.maybe_run_search(ui);
@@ -810,7 +832,7 @@ impl App for FinderApp {
         }
         if self.themes_dirty {
             self.themes_dirty = false;
-            let (light, dark) = theme::themes(self.tier);
+            let (light, dark) = theme::themes(self.ui_font_size);
             ui.set_themes(light, dark);
         }
         self.rebuild_dirty();
@@ -886,6 +908,11 @@ impl App for FinderApp {
         } else {
             true
         }
+    }
+
+    fn quit_requested(&mut self, _windows: &[Window]) -> bool {
+        // 退出应用时不再走「关闭主窗口改为隐藏」，直接允许退出。
+        true
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {

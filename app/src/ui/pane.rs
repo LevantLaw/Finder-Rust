@@ -14,6 +14,8 @@ impl FinderApp {
         // 外层底色用窗口背景：单窗格圆角外不再露出灰色边框色块。
         let multi = slots.len() > 1;
         let gap = if multi { 8.0 } else { 1.0 };
+        // 窗格与左侧栏分割线、窗口另外三边留同样的间距。
+        const OUTER_MARGIN: f32 = 8.0;
         let frame_bg = theme.background;
         if show_panel {
             let mode = self.side_panel.mode;
@@ -29,7 +31,7 @@ impl FinderApp {
                             .fill()
                             .overflow_hidden()
                             .gap(gap)
-                            .when(multi, |row| row.mt(8).mx(4))
+                            .m(OUTER_MARGIN)
                             .children(|ui| {
                                 for col in 0..def.columns {
                                     let weight = col_weights
@@ -276,6 +278,7 @@ impl FinderApp {
                                 now_ms,
                                 thumbnail_settings: &thumbnail_settings,
                                 device_pixel_ratio: ui.scale_factor() as f64,
+                                icon_label_size: self.icon_label_size as f32,
                             };
                             if let Some(flat) = pane.pending_scroll {
                                 if flat >= pane.flat_indices.len() {

@@ -330,6 +330,22 @@ impl<'a> Ui<'a> {
             ctx.drag_out_source = None;
             return Some(end);
         }
+        // An in-app drag from the same widget becomes a drag out once it leaves the window, so
+        // that the widget can take in-app drops while inside and still be dragged to other apps.
+        let leaving = ctx
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.source == id && drag.outside && !drag.dropped);
+        if leaving {
+            let out = payload();
+            if !out.is_empty() {
+                ctx.drag = None;
+                ctx.pending_drag = None;
+                (ctx.drag_out, ctx.drag_out_source) = (Some(out), Some(id));
+                ctx.settle = true;
+            }
+            return None;
+        }
         if ctx.drag.is_some() || ctx.drag_out_source.is_some() || !self.pressed_far(id) {
             return None;
         }

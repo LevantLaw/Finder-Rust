@@ -593,14 +593,15 @@ impl<A: App> Runner<A> {
         self.redraw_all();
     }
 
-    /// Asks each window in turn, as closing it would, and exits if all agree. One that refuses
-    /// keeps the application, and the windows asked before it, open.
+    /// Asks the app whether to quit, which by default asks each window in turn as closing it
+    /// would, and exits if it agrees. A refusal keeps the application and its windows open.
     fn quit_requested(&mut self, event_loop: &ActiveEventLoop) {
-        for view in &self.views {
-            if !self.app.close_requested(view.key) {
+        let windows: Vec<Window> = self.views.iter().map(|view| view.key).collect();
+        if !self.app.quit_requested(&windows) {
+            for view in &self.views {
                 view.redraw();
-                return;
             }
+            return;
         }
         event_loop.exit();
     }

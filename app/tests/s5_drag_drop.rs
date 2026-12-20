@@ -260,11 +260,11 @@ fn drag_out_files(harness: &mut Harness<FinderApp>, label: &str) -> Vec<String> 
         })
         .max_by(|a, b| a.y.partial_cmp(&b.y).unwrap())
         .expect("drag handle");
-    // 从图标区里按下再横移。列宽较窄时横移后的指针仍在同一行，行上的 drag_source 会先于
-    // 行的处理开始应用内拖拽，所以拖出一小段后还要让指针离开该行的横向范围。
+    // 从图标区里按下再横移，先开始应用内拖拽；指针离开窗口后才转成系统拖出。
     let start = (from.x + 2.0, from.y + 2.0);
     harness.press_at(start);
-    let out = harness.move_to((start.0 + 12.0, start.1));
+    harness.move_to((start.0 + 12.0, start.1));
+    let out = harness.move_to((2000.0, 200.0));
     let files = out
         .drag_out
         .as_ref()
@@ -626,9 +626,12 @@ fn pinned_folder_icon_size_matches_preset_and_has_unpin_button() {
     assert_eq!(pinned_box.1 - pinned_box.0 + 1, 15);
     assert_eq!(pinned_box.3 - pinned_box.2 + 1, 15);
 
-    // 固定行有「取消固定」按钮，点一下取消固定并从常用位置移除。
+    // 固定行的「取消固定」按钮紧跟在名称后面，与名称在同一行内一起绘制。
     let unpin = harness.get(Role::Button, &tr0("sidebar.unpin")).rect();
-    assert!(unpin.x > pinned_rect.x + pinned_rect.w * 0.5);
+    assert!(
+        unpin.x > pinned_rect.x + 16.0 && unpin.x + unpin.w < pinned_rect.x + pinned_rect.w * 0.75,
+        "unpin button {unpin:?} should sit right after the pinned name in {pinned_rect:?}"
+    );
     harness.click(Role::Button, &tr0("sidebar.unpin"));
     wait_for(&mut harness, "pin removed", |harness| {
         harness.find(Role::Link, "alpha").is_none()

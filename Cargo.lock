@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "app-services"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "cc",
  "contracts",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "contracts"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -759,7 +759,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "delivery"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64",
  "contracts",
@@ -951,7 +951,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "finder-desktop"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "app-services",
  "base64",
@@ -1070,7 +1070,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "fs-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "notify",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "icons"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
 ]
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "integration-tests"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "delivery",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "migrate"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "serde",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "network"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "serde",
@@ -2287,7 +2287,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugins"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "serde_json",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "preview"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "flate2",
@@ -2486,7 +2486,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rename"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "contracts",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "search"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "flate2",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "rusqlite",
@@ -3025,7 +3025,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "cc",
  "contracts",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "tags"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "contracts",
  "rusqlite",

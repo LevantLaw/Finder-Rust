@@ -1959,6 +1959,7 @@ toolbar-more-view = View
 toolbar-more-tools = Tools
 sidebar-favorites = Quick Access
 sidebar-locations = Drives
+sidebar-mounts = Mounts
 home-recentPaths = Recent paths
 home-recentFiles = Recent files
 home-recentDownloads = Recent downloads
@@ -2352,6 +2353,9 @@ settings-font-size-small = Small
 settings-font-size-standard = Standard
 settings-font-size-large = Large
 settings-font-size-xlarge = Extra large
+settings-font-ui-size = Interface font size
+settings-font-icon-size = Icon label size
+settings-font-size-unit = In pixels (px); changes apply immediately.
 settings-font-system = System default
 storage-degraded = Storage unavailable, using temporary memory: { $arg0 }
 

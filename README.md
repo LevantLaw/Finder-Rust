@@ -115,7 +115,7 @@ Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Rust 与 CPUI �
    cargo packager --release -p finder-desktop --formats app,dmg
    ```
 
-   cargo-packager 会先执行 `before-packaging-command` 编译桥接程序并构建 release 二进制，产物位于 `target/release/Finder-Rust.app` 与 `target/release/Finder-Rust_<version>_aarch64.dmg`。也可以运行 `python3 scripts/run.py release package` 一次完成。需要手工制作磁盘映像时，可执行 `python3 scripts/run.py release create-dmg <Finder-Rust.app> <输出路径.dmg>`。
+   cargo-packager 会先执行 `before-packaging-command` 编译桥接程序并构建 release 二进制，产物位于 `target/release/bundle/Finder-Rust.app` 与 `target/release/bundle/Finder-Rust_<version>_aarch64.dmg`。也可以运行 `python3 scripts/run.py release package` 一次完成。需要手工制作磁盘映像时，可执行 `python3 scripts/run.py release create-dmg <Finder-Rust.app> <输出路径.dmg>`。
 
 ## 二次开发
 

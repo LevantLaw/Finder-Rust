@@ -99,14 +99,38 @@ pub fn read_font_size(store: &dyn SettingsStore) -> FontSizeTier {
     FontSizeTier::Standard
 }
 
-/// 生成浅色与深色主题，正文大小按档位设置并覆盖标题/行高。
-pub fn themes(tier: FontSizeTier) -> (Theme, Theme) {
-    let body = tier.body_size();
+/// 从设置读取（界面字体大小，图标名称大小），单位像素；没有新键时按旧字号档位换算。
+pub fn read_font_sizes(store: &dyn SettingsStore) -> (u32, u32) {
+    use crate::logic::settings_model::{
+        resolve_icon_label_size, resolve_ui_font_size, FONT_ICON_LABEL_SIZE_KEY, FONT_UI_SIZE_KEY,
+    };
+    let read = |key: &str| store.get_setting(key).ok().flatten();
+    let tier = read("font_size_tier");
+    let legacy_pt = read("font_size_pt");
+    let legacy_preset = read("font_size_preset");
+    let ui = resolve_ui_font_size(
+        read(FONT_UI_SIZE_KEY).as_deref(),
+        tier.as_deref(),
+        legacy_pt.as_deref(),
+        legacy_preset.as_deref(),
+    );
+    let icon_label = resolve_icon_label_size(
+        read(FONT_ICON_LABEL_SIZE_KEY).as_deref(),
+        tier.as_deref(),
+        legacy_pt.as_deref(),
+        legacy_preset.as_deref(),
+    );
+    (ui, icon_label)
+}
+
+/// 生成浅色与深色主题，正文大小按界面字体大小（像素）设置并覆盖标题/行高。
+pub fn themes(ui_size: u32) -> (Theme, Theme) {
+    let body = ui_size.clamp(10, 22) as f32;
     let tune = |base: Theme, light: bool| {
         let theme = base.with_font_size(body).with_radius(8.0);
         let mut theme = Theme {
-            font_size_sm: tier.sm_size(),
-            font_size_title: tier.title_size(),
+            font_size_sm: (body - 1.0).max(9.0),
+            font_size_title: body + 2.0,
             row_height: 30.0,
             ..theme
         };
@@ -204,7 +228,7 @@ mod tests {
 
     #[test]
     fn themes_avoid_pure_black_white_and_keep_contrast() {
-        let (light, dark) = themes(FontSizeTier::Standard);
+        let (light, dark) = themes(13);
         for theme in [light, dark] {
             for color in [
                 theme.background,
@@ -300,7 +324,7 @@ mod tests {
 
     #[test]
     fn themes_apply_tier_sizes() {
-        let (light, dark) = themes(FontSizeTier::Large);
+        let (light, dark) = themes(14);
         assert_eq!(light.font_size, 14.0);
         assert_eq!(light.font_size_sm, 13.0);
         assert_eq!(light.font_size_title, 16.0);

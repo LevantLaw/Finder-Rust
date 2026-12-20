@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use cpui::Shortcut;
+use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use finder_desktop::i18n::tr0;
 use finder_desktop::info::AppCandidate;
@@ -180,15 +180,29 @@ fn appearance_font_size_applies_immediately() {
     let (_fixture, mut harness) = setup("s6c-font");
     open_settings(&mut harness);
     open_page(&mut harness, "settings.appearance");
-    let large = tr0("settings.font-size-large");
-    wait_for(&mut harness, "font size option", |harness| {
-        harness.find(Role::RadioButton, &large).is_some()
+    let ui_label = tr0("settings.font-ui-size");
+    let icon_label = tr0("settings.font-icon-size");
+    wait_for(&mut harness, "font size inputs", |harness| {
+        harness.find(Role::SpinButton, &ui_label).is_some()
+            && harness.find(Role::SpinButton, &icon_label).is_some()
     });
-    harness.click(Role::RadioButton, &large);
+    let input = harness.get(Role::SpinButton, &ui_label).center();
+    harness.click_at(input);
+    harness.key(Key::SelectAll);
+    harness.type_text("16");
     harness.frame();
-    assert_eq!(harness.ctx.theme().font_size, 14.0, "large tier body size");
-    wait_for(&mut harness, "font setting written", |harness| {
-        harness.app.setting_value("font_size_tier").as_deref() == Some("large")
+    assert_eq!(harness.ctx.theme().font_size, 16.0, "interface font size");
+    wait_for(&mut harness, "ui font size written", |harness| {
+        harness.app.setting_value("ui_font_size_px").as_deref() == Some("16")
+    });
+    let input = harness.get(Role::SpinButton, &icon_label).center();
+    harness.click_at(input);
+    harness.key(Key::SelectAll);
+    harness.type_text("15");
+    harness.frame();
+    assert_eq!(harness.app.icon_label_size(), 15);
+    wait_for(&mut harness, "icon label size written", |harness| {
+        harness.app.setting_value("icon_label_size_px").as_deref() == Some("15")
     });
 }
 

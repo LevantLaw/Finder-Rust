@@ -173,7 +173,8 @@ impl Default for GeneralData {
 pub struct AppearanceData {
     pub color_scheme: String,
     pub font_family: String,
-    pub font_size_tier: String,
+    pub ui_font_size: u32,
+    pub icon_label_size: u32,
     pub restart_hint: bool,
 }
 
@@ -182,9 +183,8 @@ impl Default for AppearanceData {
         Self {
             color_scheme: "system".into(),
             font_family: crate::logic::settings_model::DEFAULT_FONT_FAMILY.into(),
-            font_size_tier: crate::logic::settings_model::DEFAULT_FONT_SIZE_TIER
-                .as_str()
-                .into(),
+            ui_font_size: crate::logic::settings_model::DEFAULT_UI_FONT_SIZE,
+            icon_label_size: crate::logic::settings_model::DEFAULT_ICON_LABEL_SIZE,
             restart_hint: false,
         }
     }
@@ -417,7 +417,8 @@ impl SettingsPageData {
     /// 从设置库读到的键值构造一页数据（不含服务附加状态）。
     pub fn from_settings(page: SettingsPage, read: &dyn Fn(&str) -> Option<String>) -> Self {
         use crate::logic::settings_model::{
-            resolve_font_size_tier, FONT_FAMILY_KEY, FONT_FAMILY_OPTIONS, FONT_SIZE_KEY,
+            resolve_icon_label_size, resolve_ui_font_size, FONT_FAMILY_KEY, FONT_FAMILY_OPTIONS,
+            FONT_ICON_LABEL_SIZE_KEY, FONT_UI_SIZE_KEY,
         };
         use crate::logic::thumbnail::parse_bool_setting as bool_of;
         use crate::logic::thumbnail::{ThumbnailSettingKey, ThumbnailSettings};
@@ -429,10 +430,20 @@ impl SettingsPageData {
                 ..GeneralData::default()
             }),
             SettingsPage::Appearance => {
-                let tier = resolve_font_size_tier(
-                    read(FONT_SIZE_KEY).as_deref(),
-                    read(crate::logic::settings_model::LEGACY_FONT_SIZE_PT_KEY).as_deref(),
-                    read(crate::logic::settings_model::LEGACY_FONT_SIZE_PRESET_KEY).as_deref(),
+                let tier_stored = read(crate::logic::settings_model::FONT_SIZE_KEY);
+                let legacy_pt = read(crate::logic::settings_model::LEGACY_FONT_SIZE_PT_KEY);
+                let legacy_preset = read(crate::logic::settings_model::LEGACY_FONT_SIZE_PRESET_KEY);
+                let ui_font_size = resolve_ui_font_size(
+                    read(FONT_UI_SIZE_KEY).as_deref(),
+                    tier_stored.as_deref(),
+                    legacy_pt.as_deref(),
+                    legacy_preset.as_deref(),
+                );
+                let icon_label_size = resolve_icon_label_size(
+                    read(FONT_ICON_LABEL_SIZE_KEY).as_deref(),
+                    tier_stored.as_deref(),
+                    legacy_pt.as_deref(),
+                    legacy_preset.as_deref(),
                 );
                 let family = read(FONT_FAMILY_KEY).unwrap_or_default();
                 let family = if FONT_FAMILY_OPTIONS.iter().any(|o| o.value == family) {
@@ -456,7 +467,8 @@ impl SettingsPageData {
                     }
                     .into(),
                     font_family: family,
-                    font_size_tier: tier.as_str().into(),
+                    ui_font_size,
+                    icon_label_size,
                     restart_hint: false,
                 })
             }
@@ -563,7 +575,19 @@ impl SettingsPageData {
             },
             SettingsPageData::Appearance(d) => match key {
                 "font_family" => d.font_family = value.to_owned(),
-                "font_size_tier" => d.font_size_tier = value.to_owned(),
+                "ui_font_size_px" => match value.trim().parse::<u32>() {
+                    Ok(size) => {
+                        d.ui_font_size = crate::logic::settings_model::clamp_ui_font_size(size)
+                    }
+                    Err(_) => return false,
+                },
+                "icon_label_size_px" => match value.trim().parse::<u32>() {
+                    Ok(size) => {
+                        d.icon_label_size =
+                            crate::logic::settings_model::clamp_icon_label_size(size)
+                    }
+                    Err(_) => return false,
+                },
                 _ => return false,
             },
             SettingsPageData::Display(d) => match key {
@@ -714,7 +738,8 @@ pub enum SettingsAction {
     ColorSchemeChanged(String),
     SaveTheme,
     FontFamilyChanged(String),
-    FontSizeChanged(String),
+    UiFontSizeChanged(u32),
+    IconLabelSizeChanged(u32),
     ChooseStartPath,
     GroupDraftChanged(String),
     AddGroup,

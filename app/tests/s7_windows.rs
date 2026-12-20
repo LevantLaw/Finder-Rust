@@ -103,6 +103,8 @@ fn main_window_close_hides_and_reopen_shows() {
     assert!(!harness.app.close_requested(Window::MAIN));
     assert!(harness.app.close_requested(Window::named(("main", 9))));
     assert_eq!(harness.app.active_window(), Window::MAIN);
+    // 退出应用（Cmd+Q / 菜单）不受「关闭即隐藏」影响。
+    assert!(harness.app.quit_requested(&[Window::MAIN]));
 
     let actions = harness.app.debug_update_actions(false, &[Window::MAIN]);
     assert_eq!(actions.hide, Some(Window::MAIN));
@@ -202,11 +204,48 @@ fn top_bar_double_click_maximizes_and_title_follows_navigation() {
     assert_eq!(title.as_deref(), Some("Finder"));
 
     // 双击顶栏请求最大化。
-    let out = harness.double_click(Role::Label, "Finder");
+    // 标题栏不再显示 "Finder" 文字，双击顶栏空白处请求最大化。
+    harness.click_at((600.0, 22.0));
+    let out = harness.click_at((600.0, 22.0));
     let out = if out.window_maximized.is_some() {
         out
     } else {
         harness.frame()
     };
     assert_eq!(out.window_maximized, Some(true));
+}
+
+#[test]
+fn sidebar_mounts_lists_disk_images_and_ejects() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("sidebar-mounts");
+    let image = contracts::DiskInfo {
+        identity: "test-image".into(),
+        path: "/Volumes/MountedImage".into(),
+        name: "MountedImage".into(),
+        format: Some("HFS+".into()),
+        device_identifier: None,
+        volume_uuid: None,
+        total_bytes: 0,
+        free_bytes: 0,
+        is_read_only: true,
+        is_external: false,
+        is_disk_image: true,
+        can_eject: true,
+        used_percent: 0.0,
+    };
+    harness.app.debug_set_home_disks(vec![image]);
+    wait_for(&mut harness, "mounted image row", |harness| {
+        harness.find(Role::Link, "MountedImage").is_some()
+    });
+    let link = harness.find(Role::Link, "MountedImage").unwrap().rect();
+    let eject = harness
+        .find(Role::Button, &tr0("disk-eject"))
+        .expect("eject button");
+    // 推出按钮和名称在同一行、位于名称右侧。
+    assert!(eject.rect().x > link.x && eject.rect().x < link.x + link.w + 120.0);
+    harness.click(Role::Button, &tr0("disk-eject"));
+    wait_for(&mut harness, "eject result reported", |harness| {
+        harness.app.info_open_error().is_some()
+    });
 }

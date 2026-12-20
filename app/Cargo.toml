@@ -22,6 +22,7 @@ cpui-test = { path = "../vendor/cpui/crates/cpui-test" }
 [package.metadata.packager]
 product-name = "Finder-Rust"
 identifier = "top.finder-rust"
+out-dir = "../target/release/bundle"
 description = "Finder-Rust 桌面文件管理器"
 authors = ["Finder-Rust"]
 category = "Utility"

@@ -1959,6 +1959,7 @@ toolbar-more-view = 檢視
 toolbar-more-tools = 工具
 sidebar-favorites = 常用位置
 sidebar-locations = 磁碟
+sidebar-mounts = 掛載
 home-recentPaths = 最近開啟的路徑
 home-recentFiles = 最近開啟的檔案
 home-recentDownloads = 最近的下載
@@ -2352,6 +2353,9 @@ settings-font-size-small = 小
 settings-font-size-standard = 標準
 settings-font-size-large = 大
 settings-font-size-xlarge = 特大
+settings-font-ui-size = 介面字體大小
+settings-font-icon-size = 圖示名稱大小
+settings-font-size-unit = 單位為像素（px），修改後立即生效。
 settings-font-system = 系統預設
 storage-degraded = 儲存不可用，已臨時改用記憶體：{ $arg0 }
 

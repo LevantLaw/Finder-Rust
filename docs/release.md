@@ -10,7 +10,7 @@
 - `MINOR`：向后兼容的新功能。
 - `PATCH`：向后兼容的缺陷修复、文案或构建调整。
 
-当前版本为 `2.0.0`。所有对外发布版本都必须同时更新下面两处版本号，并运行 `node scripts/check-version.mjs` 校验一致。
+当前版本为 `2.1.0`。所有对外发布版本都必须同时更新下面两处版本号，并运行 `node scripts/check-version.mjs` 校验一致。
 
 | 文件 | 字段 | 说明 |
 | --- | --- | --- |
@@ -39,12 +39,12 @@ cargo install cargo-packager --locked
 
 1. 在仓库根目录运行 `cargo packager --release -p finder-desktop --formats app,dmg`。cargo-packager 会先执行 `app/Cargo.toml` 中 `before-packaging-command` 配置的命令，编译 `bridges/macos/{ShellBridge,DeliveryMenuBar}.swift` 到 `app/resources/bridges/` 并构建 `target/release/finder-desktop`，然后生成应用包与磁盘映像。
 2. 也可以先运行 `python3 scripts/run.py release build` 只做桥接程序编译与 release 二进制构建（产物位于 `target/release/finder-desktop`），再运行 `cargo packager --release -p finder-desktop --formats app,dmg`；`python3 scripts/run.py release package` 会把编译桥接程序与 cargo-packager 打包一次做完。
-3. 产物位于 `target/release/Finder-Rust.app` 与 `target/release/Finder-Rust_<version>_aarch64.dmg`（本机 arm64，版本取 `Cargo.toml` 的 `[workspace.package].version`）。应用包的 `Contents/MacOS/` 下同时包含 `finder-desktop`、`ShellBridge` 与 `DeliveryMenuBar`。
+3. 产物位于 `target/release/bundle/Finder-Rust.app` 与 `target/release/bundle/Finder-Rust_<version>_aarch64.dmg`（本机 arm64，版本取 `Cargo.toml` 的 `[workspace.package].version`）。应用包的 `Contents/MacOS/` 下同时包含 `finder-desktop`、`ShellBridge` 与 `DeliveryMenuBar`。
 4. 备用手段：`python3 scripts/run.py release create-dmg <Finder-Rust.app> <输出路径.dmg>` 或 `hdiutil create` 可以手工制作磁盘映像。
 
 ## 签名与发布
 
-打包配置在 `app/Cargo.toml` 的 `[package.metadata.packager]` 与 `[package.metadata.packager.macos]`，本地构建默认使用 ad-hoc 签名身份 `-`，权限配置在 `app/Entitlements.plist`（`com.apple.security.automation.apple-events`），应用图标在 `app/assets/app-icon/`。可以用 `codesign --verify --deep --strict target/release/Finder-Rust.app` 检查签名，用 `codesign -d --entitlements :- --verbose=4 target/release/Finder-Rust.app` 确认权限与 hardened runtime。
+打包配置在 `app/Cargo.toml` 的 `[package.metadata.packager]` 与 `[package.metadata.packager.macos]`，本地构建默认使用 ad-hoc 签名身份 `-`，权限配置在 `app/Entitlements.plist`（`com.apple.security.automation.apple-events`），应用图标在 `app/assets/app-icon/`。可以用 `codesign --verify --deep --strict target/release/bundle/Finder-Rust.app` 检查签名，用 `codesign -d --entitlements :- --verbose=4 target/release/bundle/Finder-Rust.app` 确认权限与 hardened runtime。
 
 ad-hoc 签名能通过 `codesign --verify --deep --strict`，但不能通过 Gatekeeper 的分发校验（`spctl --assess` 会拒绝），带 quarantine 标记的下载副本会被系统拦截；对外分发需要配置 Developer ID 签名并公证。
 

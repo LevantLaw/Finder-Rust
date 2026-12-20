@@ -737,6 +737,7 @@ impl App for ListProbe {
             now_ms: 1_700_000_000_000,
             thumbnail_settings: &settings,
             device_pixel_ratio: 1.0,
+            icon_label_size: 12.0,
         };
         views::render(ui, &mut self.pane, &mut ctx);
     }
@@ -1599,6 +1600,7 @@ impl App for AppIconProbe {
             now_ms: 1_700_000_000_000,
             thumbnail_settings: &settings,
             device_pixel_ratio: 1.0,
+            icon_label_size: 12.0,
         };
         views::render(ui, &mut self.pane, &mut ctx);
     }

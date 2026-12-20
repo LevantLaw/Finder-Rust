@@ -1959,6 +1959,7 @@ toolbar-more-view = Affichage
 toolbar-more-tools = Outils
 sidebar-favorites = Accès rapide
 sidebar-locations = Disques
+sidebar-mounts = Montages
 home-recentPaths = Chemins récents
 home-recentFiles = Fichiers récents
 home-recentDownloads = Téléchargements récents
@@ -2352,6 +2353,9 @@ settings-font-size-small = Petite
 settings-font-size-standard = Standard
 settings-font-size-large = Grande
 settings-font-size-xlarge = Très grande
+settings-font-ui-size = Taille du texte de l’interface
+settings-font-icon-size = Taille des noms d’icônes
+settings-font-size-unit = En pixels (px) ; les modifications s’appliquent immédiatement.
 settings-font-system = Par défaut du système
 storage-degraded = Stockage indisponible, utilisation de la mémoire temporaire : { $arg0 }
 

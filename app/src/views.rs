@@ -25,6 +25,8 @@ pub struct ViewCtx<'a> {
     pub now_ms: i64,
     pub thumbnail_settings: &'a ThumbnailSettings,
     pub device_pixel_ratio: f64,
+    /// 图标名称字号（像素），来自设置。
+    pub icon_label_size: f32,
 }
 
 /// 把缩略图等比缩放进 `max_w × max_h` 的格子（不拉伸、不裁剪），返回实际显示尺寸。
@@ -137,6 +139,11 @@ fn register_entry_drag_drop(
     selected_ordered: &[String],
     actions: &mut Vec<PaneAction>,
 ) -> EntryDrag {
+    // 图标与行都是应用内拖拽源；从图标拖出窗口后才转成系统拖出，这样拖到侧栏也有落点提示。
+    ui.drag_source(handle, || DragPaths {
+        paths: entry_drag_paths(&entry.logic.path, selected_ordered),
+        source_dir: Some(pane_path.to_owned()),
+    });
     let _ = ui.drag_out(handle, || {
         DragOut::files(drag_out_paths(&entry.logic.path, selected_ordered))
     });
@@ -724,7 +731,7 @@ fn render_grid(
                                             });
                                         let name_text = ui
                                             .text(&entry.logic.name)
-                                            .text_size(theme.font_size_sm * scale);
+                                            .text_size(ctx.icon_label_size * scale);
                                         let name_text = if cut {
                                             name_text.text_color(theme.muted)
                                         } else {
@@ -1466,7 +1473,7 @@ fn render_gallery(
                                     }
                                 });
                             ui.text(&item.logic.name)
-                                .text_sm()
+                                .text_size(ctx.icon_label_size)
                                 .truncate()
                                 .w(76.0 * scale)
                                 .text_align(Align::Center);

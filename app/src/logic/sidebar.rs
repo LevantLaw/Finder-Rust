@@ -743,6 +743,61 @@ pub fn remove_group_path(groups: &[SidebarGroup], id: &str, path: &str) -> Group
     )
 }
 
+/// 正在运行的容器运行时，在侧栏「挂载」分组里各占一行；退出运行时后自动消失。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerMount {
+    pub name: String,
+    pub app: String,
+    pub path: Option<String>,
+}
+
+/// 检测正在运行的 Docker Desktop、OrbStack、Rancher Desktop。
+pub fn detect_container_mounts() -> Vec<ContainerMount> {
+    // (进程名, 应用名, 显示名)
+    const CANDIDATES: &[(&str, &str, &str)] = &[
+        ("Docker Desktop", "Docker", "Docker"),
+        ("OrbStack", "OrbStack", "OrbStack"),
+        ("Rancher Desktop", "Rancher Desktop", "Rancher Desktop"),
+    ];
+    let mut out = Vec::new();
+    for (process, app, name) in CANDIDATES {
+        let running = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", process])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !running {
+            continue;
+        }
+        // OrbStack 运行时把容器、镜像、卷的文件视图挂在 ~/OrbStack。
+        let path = if *app == "OrbStack" {
+            std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join("OrbStack"))
+                .filter(|dir| dir.is_dir())
+                .map(|dir| dir.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        out.push(ContainerMount {
+            name: (*name).to_owned(),
+            app: (*app).to_owned(),
+            path,
+        });
+    }
+    out
+}
+
+/// 让容器运行时退出应用，相当于把它的挂载「推出」。
+pub fn quit_container_runtime(app: &str) {
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", &format!("tell application \"{app}\" to quit")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

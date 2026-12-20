@@ -68,12 +68,20 @@ pub trait App: 'static {
     /// Called when the user closes a window; false keeps it open. Once it closes,
     /// [`update`](Self::update) runs, which by default quits after the last window.
     ///
-    /// On macOS, quitting with the Quit menu item, Command + Q or the Dock asks each open window in
-    /// turn, and the app exits only if all agree; one that refuses keeps every window open. A
-    /// logout, restart or shutdown quits without asking.
+    /// On macOS, quitting with the Quit menu item, Command + Q or the Dock asks
+    /// [`quit_requested`](Self::quit_requested), which by default asks each open window in turn; the
+    /// app exits only if all agree. A logout, restart or shutdown quits without asking.
     fn close_requested(&mut self, window: Window) -> bool {
         let _ = window;
         true
+    }
+
+    /// Called when the user quits the application, such as with the Quit menu item, Command + Q or
+    /// the Dock; false keeps the app running. By default each open window is asked
+    /// [`close_requested`](Self::close_requested), so an app that keeps a window open on close
+    /// quits only if it overrides this.
+    fn quit_requested(&mut self, windows: &[Window]) -> bool {
+        windows.iter().all(|window| self.close_requested(*window))
     }
 
     /// Runs when the app starts, when a [`Waker`] wakes it and after a window closes, before any

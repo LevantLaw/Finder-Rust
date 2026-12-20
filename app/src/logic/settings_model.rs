@@ -27,6 +27,54 @@ pub const FONT_SIZE_KEY: &str = "font_size_tier";
 pub const LEGACY_FONT_SIZE_PT_KEY: &str = "font_size_pt";
 pub const LEGACY_FONT_SIZE_PRESET_KEY: &str = "font_size_preset";
 pub const FONT_FAMILY_KEY: &str = "font_family";
+/// 界面字体大小（像素）。
+pub const FONT_UI_SIZE_KEY: &str = "ui_font_size_px";
+/// 图标名称大小（像素）。
+pub const FONT_ICON_LABEL_SIZE_KEY: &str = "icon_label_size_px";
+pub const DEFAULT_UI_FONT_SIZE: u32 = 13;
+pub const DEFAULT_ICON_LABEL_SIZE: u32 = 12;
+pub const MIN_UI_FONT_SIZE: u32 = 10;
+pub const MAX_UI_FONT_SIZE: u32 = 22;
+pub const MIN_ICON_LABEL_SIZE: u32 = 8;
+pub const MAX_ICON_LABEL_SIZE: u32 = 22;
+
+pub fn clamp_ui_font_size(value: u32) -> u32 {
+    value.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE)
+}
+
+pub fn clamp_icon_label_size(value: u32) -> u32 {
+    value.clamp(MIN_ICON_LABEL_SIZE, MAX_ICON_LABEL_SIZE)
+}
+
+fn parse_px(raw: Option<&str>) -> Option<u32> {
+    raw?.trim().parse::<u32>().ok()
+}
+
+/// 读取界面字体大小；没有新键时按旧字号档位换算。
+pub fn resolve_ui_font_size(
+    stored: Option<&str>,
+    tier_stored: Option<&str>,
+    legacy_pt: Option<&str>,
+    legacy_preset: Option<&str>,
+) -> u32 {
+    match parse_px(stored) {
+        Some(value) => clamp_ui_font_size(value),
+        None => resolve_font_size_tier(tier_stored, legacy_pt, legacy_preset).body_size() as u32,
+    }
+}
+
+/// 读取图标名称大小；没有新键时按旧字号档位换算。
+pub fn resolve_icon_label_size(
+    stored: Option<&str>,
+    tier_stored: Option<&str>,
+    legacy_pt: Option<&str>,
+    legacy_preset: Option<&str>,
+) -> u32 {
+    match parse_px(stored) {
+        Some(value) => clamp_icon_label_size(value),
+        None => resolve_font_size_tier(tier_stored, legacy_pt, legacy_preset).sm_size() as u32,
+    }
+}
 
 pub const DEFAULT_FONT_FAMILY: &str = "system";
 

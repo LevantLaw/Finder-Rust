@@ -764,7 +764,18 @@ impl FinderApp {
             }
         }
         let merged = merge_favorite_order(&order, &pins);
-        let next = move_favorite_token(&merged, source, target, after);
+        // 工作台是固定首行，拖到它上面或下面都表示放到常用位置的最前面。
+        let next = if target == "workbench" {
+            let mut next: Vec<String> = merged
+                .iter()
+                .filter(|id| id.as_str() != source)
+                .cloned()
+                .collect();
+            next.insert(0, source.to_owned());
+            next
+        } else {
+            move_favorite_token(&merged, source, target, after)
+        };
         if next != merged {
             let _ =
                 services.set_setting(FAVORITES_ORDER_KEY.into(), serialize_favorite_order(&next));
@@ -808,7 +819,20 @@ impl FinderApp {
             }
         }
         let merged = merge_favorite_order(&order, &pins);
-        let next = insert_favorite_tokens(&merged, &tokens, Some(target_token), after);
+        // 拖到工作台上表示固定到常用位置最前面。
+        let next = if target_token == "workbench" {
+            let mut next: Vec<String> = merged
+                .iter()
+                .filter(|id| !tokens.iter().any(|token| token == *id))
+                .cloned()
+                .collect();
+            for (index, token) in tokens.iter().enumerate() {
+                next.insert(index, token.clone());
+            }
+            next
+        } else {
+            insert_favorite_tokens(&merged, &tokens, Some(target_token), after)
+        };
         let _ = self
             .shared
             .services

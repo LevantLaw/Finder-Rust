@@ -24,6 +24,15 @@ pub struct SidebarItem<'v, V> {
     text: Range<u32>,
     icon: Option<IconSource>,
     badge: Range<u32>,
+    action: Option<SidebarAction<'v>>,
+}
+
+/// A small button at the end of a sidebar item's label, such as to unpin it.
+#[derive(Debug)]
+struct SidebarAction<'v> {
+    icon: IconSource,
+    label: String,
+    clicked: &'v mut bool,
 }
 
 impl<'a> Ui<'a> {
@@ -73,6 +82,7 @@ impl<'a> Ui<'a> {
             text,
             icon: None,
             badge: 0..0,
+            action: None,
         };
         Element::new(self, item)
     }
@@ -98,7 +108,7 @@ impl<'a> Ui<'a> {
     }
 }
 
-impl<V: PartialEq> Element<'_, '_, SidebarItem<'_, V>> {
+impl<'v, V: PartialEq> Element<'_, '_, SidebarItem<'v, V>> {
     /// An icon before the text.
     ///
     /// # Examples
@@ -129,6 +139,24 @@ impl<V: PartialEq> Element<'_, '_, SidebarItem<'_, V>> {
         self.spec().badge = range;
         self
     }
+
+    /// A small icon button just after the label, which sets `clicked` when pressed without
+    /// selecting the item.
+    pub fn action(
+        mut self,
+        icon: impl Into<IconSource>,
+        label: impl Display,
+        clicked: &'v mut bool,
+    ) -> Self {
+        let icon = icon.into();
+        let label = label.to_string();
+        self.spec().action = Some(SidebarAction {
+            icon,
+            label,
+            clicked,
+        });
+        self
+    }
 }
 
 impl<V: PartialEq> Widget for SidebarItem<'_, V> {
@@ -139,6 +167,7 @@ impl<V: PartialEq> Widget for SidebarItem<'_, V> {
             text,
             icon,
             badge,
+            action,
         } = self;
         let id = ui.next_id(Kind::Button);
         let disabled = ui.disabled;
@@ -151,7 +180,16 @@ impl<V: PartialEq> Widget for SidebarItem<'_, V> {
         }
         let t = ui.ctx.theme;
         let on = ui.ctx.animate(id, 0, if selected { 1.0 } else { 0.0 });
-        let hover = ui.ctx.animate(id, 1, if response.hovered { 1.0 } else { 0.0 });
+        // While dragging, the item under the pointer is a drop target, not something to hover.
+        let hover = ui.ctx.animate(
+            id,
+            1,
+            if response.hovered && !ui.ctx.is_dragging() {
+                1.0
+            } else {
+                0.0
+            },
+        );
         let lit = on.max(hover * 0.5);
         let style = Style::item(&t, lit).focus_ring(&t, ring).dimmed(&t, disabled);
         let node = ui.open(style, Content::Box);
@@ -163,6 +201,22 @@ impl<V: PartialEq> Widget for SidebarItem<'_, V> {
             }
             let label = ui.text_from(text.clone()).text_color(t.foreground);
             label.truncate();
+            if let Some(action) = action {
+                let title = action.label;
+                let button = ui
+                    .button("")
+                    .icon(action.icon)
+                    .small()
+                    .ghost()
+                    .icon_only()
+                    .aria_label(title.clone())
+                    .tooltip(title)
+                    .ml(-4.0)
+                    .response();
+                if button.clicked() {
+                    *action.clicked = true;
+                }
+            }
             ui.spacer();
             if !badge.is_empty() {
                 let muted = t.muted_foreground;

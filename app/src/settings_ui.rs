@@ -5,7 +5,10 @@
 use cpui::{Side, Sizing, Ui};
 
 use crate::i18n::{tr, tr0};
-use crate::logic::settings_model::{FontSizeTier, FONT_FAMILY_OPTIONS};
+use crate::logic::settings_model::{
+    FONT_FAMILY_OPTIONS, MAX_ICON_LABEL_SIZE, MAX_UI_FONT_SIZE, MIN_ICON_LABEL_SIZE,
+    MIN_UI_FONT_SIZE,
+};
 use crate::logic::shortcuts::{format_binding_display, SHORTCUT_DEFINITIONS};
 use crate::state::{
     GeneralData, MigrationAction, MigrationState, SandboxAction, SandboxState, SettingsAction,
@@ -448,16 +451,7 @@ fn render_appearance(
         })
         .collect();
     let mut family = d.font_family.clone();
-    let tiers: Vec<(&'static str, String)> = [
-        FontSizeTier::Small,
-        FontSizeTier::Standard,
-        FontSizeTier::Large,
-        FontSizeTier::XLarge,
-    ]
-    .iter()
-    .map(|tier| (tier.as_str(), tr0(tier.label_key())))
-    .collect();
-    let mut size = d.font_size_tier.clone();
+    let unit_hint = tr0("settings.font-size-unit");
     section(ui, tr0("ui.166"), |ui| {
         group(ui, |ui| {
             row(ui, tr0("settings.font-family"), None, |ui| {
@@ -471,21 +465,28 @@ fn render_appearance(
                 }
             });
             ui.separator();
-            row(ui, tr0("ui.237"), Some(&tr0("ui.157")), |ui| {
-                ui.column().w(CONTROL_WIDTH).children(|ui| {
-                    if ui
-                        .segmented(&mut size)
-                        .w_fill()
-                        .aria_label(tr0("ui.237"))
-                        .children(|group| {
-                            for (value, label) in &tiers {
-                                group.item(value.to_string(), label.clone());
-                            }
-                        })
-                    {
-                        actions.push(SettingsAction::FontSizeChanged(size.clone()));
-                    }
-                });
+            row(ui, tr0("settings.font-ui-size"), Some(&unit_hint), |ui| {
+                let mut size = d.ui_font_size;
+                if ui
+                    .number_input(&mut size, MIN_UI_FONT_SIZE..=MAX_UI_FONT_SIZE)
+                    .w(CONTROL_WIDTH)
+                    .aria_label(tr0("settings.font-ui-size"))
+                    .changed()
+                {
+                    actions.push(SettingsAction::UiFontSizeChanged(size));
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.font-icon-size"), Some(&unit_hint), |ui| {
+                let mut size = d.icon_label_size;
+                if ui
+                    .number_input(&mut size, MIN_ICON_LABEL_SIZE..=MAX_ICON_LABEL_SIZE)
+                    .w(CONTROL_WIDTH)
+                    .aria_label(tr0("settings.font-icon-size"))
+                    .changed()
+                {
+                    actions.push(SettingsAction::IconLabelSizeChanged(size));
+                }
             });
         });
         if d.restart_hint {

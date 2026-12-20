@@ -8,10 +8,16 @@ impl FinderApp {
         };
         self.settings.apply_setting(key, &previous);
         if let Some(SettingsPageData::Appearance(d)) = self.settings.data.as_mut() {
-            if key == crate::logic::settings_model::FONT_SIZE_KEY {
-                if let Some(tier) = FontSizeTier::parse(&previous) {
-                    self.tier = tier;
+            if key == crate::logic::settings_model::FONT_UI_SIZE_KEY {
+                if let Ok(size) = previous.trim().parse::<u32>() {
+                    self.ui_font_size = crate::logic::settings_model::clamp_ui_font_size(size);
                     self.themes_dirty = true;
+                }
+            }
+            if key == crate::logic::settings_model::FONT_ICON_LABEL_SIZE_KEY {
+                if let Ok(size) = previous.trim().parse::<u32>() {
+                    self.icon_label_size =
+                        crate::logic::settings_model::clamp_icon_label_size(size);
                 }
             }
             if key == crate::logic::settings_model::FONT_FAMILY_KEY {
@@ -91,8 +97,12 @@ impl FinderApp {
         self.settings.alert
     }
 
-    pub fn font_size_tier(&self) -> FontSizeTier {
-        self.tier
+    pub fn ui_font_size(&self) -> u32 {
+        self.ui_font_size
+    }
+
+    pub fn icon_label_size(&self) -> u32 {
+        self.icon_label_size
     }
 
     pub fn setting_value(&self, key: &str) -> Option<String> {
@@ -627,13 +637,21 @@ impl FinderApp {
                 }
                 self.write_setting("font_family", &value);
             }
-            A::FontSizeChanged(value) => {
-                if let Some(tier) = FontSizeTier::parse(&value) {
-                    self.tier = tier;
-                    let (light, dark) = theme::themes(tier);
-                    ui.set_themes(light, dark);
-                }
-                self.write_setting(crate::logic::settings_model::FONT_SIZE_KEY, &value);
+            A::UiFontSizeChanged(value) => {
+                self.ui_font_size = crate::logic::settings_model::clamp_ui_font_size(value);
+                let (light, dark) = theme::themes(self.ui_font_size);
+                ui.set_themes(light, dark);
+                self.write_setting(
+                    crate::logic::settings_model::FONT_UI_SIZE_KEY,
+                    &self.ui_font_size.to_string(),
+                );
+            }
+            A::IconLabelSizeChanged(value) => {
+                self.icon_label_size = crate::logic::settings_model::clamp_icon_label_size(value);
+                self.write_setting(
+                    crate::logic::settings_model::FONT_ICON_LABEL_SIZE_KEY,
+                    &self.icon_label_size.to_string(),
+                );
             }
             A::ChooseStartPath => {
                 self.reload_after(SettingsPage::Display, |services| {
@@ -1433,34 +1451,5 @@ pub(super) fn stem_len(name: &str) -> usize {
     match name.rfind('.') {
         Some(index) if index > 0 => index,
         _ => name.len(),
-    }
-}
-
-impl FontSizeTier {
-    pub fn slug(self) -> &'static str {
-        match self {
-            Self::Small => "small",
-            Self::Standard => "standard",
-            Self::Large => "large",
-            Self::XLarge => "xlarge",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Small => Self::Standard,
-            Self::Standard => Self::Large,
-            Self::Large => Self::XLarge,
-            Self::XLarge => Self::XLarge,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Self::Small => Self::Small,
-            Self::Standard => Self::Small,
-            Self::Large => Self::Standard,
-            Self::XLarge => Self::Large,
-        }
     }
 }
