@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 use crate::EntryKind;
 
@@ -10,7 +9,7 @@ pub trait IconClassifier: Send + Sync {
 
 /// 图标的纯数据描述。分支只允许发生在 variant 上，渲染方按 variant 固定：
 /// 矢量 variant 由前端内联 SVG 绘制，位图 variant 由 Rust/Swift 生成后交给前端显示。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "variant", rename_all = "camelCase")]
 pub enum IconDescriptor {
     Glyph {
@@ -41,7 +40,7 @@ pub enum IconDescriptor {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FolderStyle {
     Default,
@@ -50,7 +49,7 @@ pub enum FolderStyle {
     Portfolio,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThumbnailFit {
     Contain,

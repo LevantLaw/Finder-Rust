@@ -1,10 +1,9 @@
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 use crate::error::AppError;
 
 /// 数据迁移状态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationStatus {
     pub needs_migration: bool,

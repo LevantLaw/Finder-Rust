@@ -1,0 +1,423 @@
+//! 图标描述符到 CPUI 图标的映射与 SVG 图标加载（见 docs/cpui-refactor-261220/cpui-icon-mapping.md）。
+//!
+//! `assets/icons/` 下每个图标一个独立 SVG 文件，由 `build.rs` 生成名称到文件内容的表；
+//! 新接口把 SVG 按目标颜色和物理像素尺寸光栅化成 `Bitmap` 并缓存，返回 `IconSource`。
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+use contracts::IconDescriptor;
+use cpui::{Bitmap, Color, IconName, IconSource, Ui};
+
+include!(concat!(env!("OUT_DIR"), "/icon_assets.rs"));
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct IconKey {
+    name: String,
+    color: [u8; 4],
+    px: u32,
+}
+
+static ICON_CACHE: LazyLock<Mutex<HashMap<IconKey, Bitmap>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn color_bytes(color: Color) -> [u8; 4] {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [
+        channel(color.r),
+        channel(color.g),
+        channel(color.b),
+        channel(color.a),
+    ]
+}
+
+/// 逻辑尺寸乘以显示缩放（Retina 用 2 或 3），钳到 8–256 物理像素。
+fn pixel_side(logical_size: f32, scale: f32) -> u32 {
+    let size = if logical_size.is_finite() && logical_size > 0.0 {
+        logical_size
+    } else {
+        16.0
+    };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    (size * scale).round().clamp(8.0, 256.0) as u32
+}
+
+fn rasterize(svg: &str, color: Color, px: u32) -> Option<Bitmap> {
+    let [r, g, b, a] = color_bytes(color);
+    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    let mut painted = if a < 255 {
+        let opacity = f32::from(a) / 255.0;
+        svg.replacen(
+            "stroke=\"currentColor\"",
+            &format!("stroke=\"{hex}\" stroke-opacity=\"{opacity}\""),
+            1,
+        )
+    } else {
+        svg.to_owned()
+    };
+    painted = painted.replace("currentColor", &hex);
+    let tree = usvg::Tree::from_str(&painted, &usvg::Options::default()).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(px, px)?;
+    let side = tree.size().width().max(tree.size().height());
+    if side <= 0.0 {
+        return None;
+    }
+    let scale = px as f32 / side;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let mut rgba = Vec::with_capacity((px as usize) * (px as usize) * 4);
+    for chunk in pixmap.data().as_chunks::<4>().0 {
+        let alpha = chunk[3];
+        if alpha == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let unpremultiply = |channel: u8| -> u8 {
+                ((u16::from(channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha)).min(255)
+                    as u8
+            };
+            rgba.extend_from_slice(&[
+                unpremultiply(chunk[0]),
+                unpremultiply(chunk[1]),
+                unpremultiply(chunk[2]),
+                alpha,
+            ]);
+        }
+    }
+    Bitmap::from_rgba(px, px, rgba)
+}
+
+fn cached_icon(name: &str, color: Color, px: u32) -> Option<Bitmap> {
+    let svg = svg_for(name)?;
+    let key = IconKey {
+        name: name.to_owned(),
+        color: color_bytes(color),
+        px,
+    };
+    if let Some(bitmap) = ICON_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return Some(bitmap.clone());
+    }
+    let bitmap = rasterize(svg, color, px)?;
+    ICON_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, bitmap.clone());
+    Some(bitmap)
+}
+
+/// 按名称取图标资产（`assets/icons/<name>.svg` 的原文）；未知名称返回 `None`。
+pub fn icon_svg(name: &str) -> Option<&'static str> {
+    svg_for(name)
+}
+
+/// 把独立 SVG 图标按颜色与物理像素尺寸光栅化并缓存；未知名称返回 `None`。
+///
+/// `logical_size` 是图标的逻辑边长，`scale` 是显示器缩放（Retina 用 2 或 3）。
+pub fn icon_source(name: &str, color: Color, logical_size: f32, scale: f32) -> Option<IconSource> {
+    cached_icon(name, color, pixel_side(logical_size, scale)).map(IconSource::Bitmap)
+}
+
+/// 同 [`icon_source`]，未知名称回退到 `fallback`，再缺失时回退到 CPUI 内置 `File`。
+pub fn icon_source_or(
+    name: &str,
+    fallback: &str,
+    color: Color,
+    logical_size: f32,
+    scale: f32,
+) -> IconSource {
+    icon_source(name, color, logical_size, scale)
+        .or_else(|| icon_source(fallback, color, logical_size, scale))
+        .unwrap_or(IconSource::Named(IconName::File))
+}
+
+/// 按字形名加载 SVG 图标；未知字形回退到 `file`。
+pub fn glyph_source(name: &str, color: Color, logical_size: f32, scale: f32) -> IconSource {
+    icon_source_or(name, "file", color, logical_size, scale)
+}
+
+/// 按文件类型 key 加载 `ft-<key>.svg`；未知类型回退到 `ft-generic`。
+pub fn file_type_source(key: &str, color: Color, logical_size: f32, scale: f32) -> IconSource {
+    let asset = format!("ft-{key}");
+    icon_source_or(&asset, "ft-generic", color, logical_size, scale)
+}
+
+/// 把任意 `IconDescriptor` 映射成 SVG 位图图标。
+pub fn icon_for_descriptor_source(
+    descriptor: &IconDescriptor,
+    color: Color,
+    logical_size: f32,
+    scale: f32,
+) -> IconSource {
+    match descriptor {
+        IconDescriptor::Glyph { name, .. } => glyph_source(name, color, logical_size, scale),
+        IconDescriptor::FileType { key, .. } => file_type_source(key, color, logical_size, scale),
+        IconDescriptor::Composite { base, .. } => {
+            icon_for_descriptor_source(base, color, logical_size, scale)
+        }
+        IconDescriptor::Folder { .. } => {
+            icon_source_or("folder", "file", color, logical_size, scale)
+        }
+        // `.app` 的真实图标由系统原生图标（AppIcon 位图）提供；加载完成前或取不到时
+        // 用通用文件卡片占位，不再借用 `ft-executable`（那是带播放三角的“可执行文件”卡片，容易被看成视频）。
+        IconDescriptor::AppIcon { .. } => {
+            icon_source_or("ft-generic", "file", color, logical_size, scale)
+        }
+        IconDescriptor::Thumbnail { .. } => {
+            icon_source_or("image", "file", color, logical_size, scale)
+        }
+    }
+}
+
+/// 按当前主题前景色与显示器缩放加载字形图标。
+pub fn glyph_for(ui: &Ui<'_>, name: &str, logical_size: f32) -> IconSource {
+    glyph_for_color(ui, name, ui.theme().foreground, logical_size)
+}
+
+/// 按指定颜色与显示器缩放加载字形图标（用于选中态、次要文字色等）。
+pub fn glyph_for_color(ui: &Ui<'_>, name: &str, color: Color, logical_size: f32) -> IconSource {
+    glyph_source(name, color, logical_size, ui.scale_factor())
+}
+
+/// 按当前主题前景色与显示器缩放加载 `IconDescriptor` 对应的图标。
+pub fn descriptor_for(ui: &Ui<'_>, descriptor: &IconDescriptor, logical_size: f32) -> IconSource {
+    icon_for_descriptor_source(
+        descriptor,
+        ui.theme().foreground,
+        logical_size,
+        ui.scale_factor(),
+    )
+}
+
+/// 在界面里画一个独立图标（非按钮/侧栏项槽位），位图走 `ui.image`，带无障碍描述。
+pub fn show_icon(ui: &mut Ui<'_>, source: &IconSource, size: f32, alt: impl std::fmt::Display) {
+    match source {
+        IconSource::Bitmap(bitmap) => {
+            ui.image(bitmap).size(size, size).alt(alt);
+        }
+        IconSource::Named(name) => {
+            ui.icon(*name).size(size).aria_label(alt);
+        }
+        _ => {}
+    }
+}
+
+/// 同 [`show_icon`]，用于纯装饰图标（不朗读）。
+pub fn show_icon_decorative(ui: &mut Ui<'_>, source: &IconSource, size: f32) {
+    match source {
+        IconSource::Bitmap(bitmap) => {
+            ui.image(bitmap).size(size, size);
+        }
+        IconSource::Named(name) => {
+            ui.icon(*name).size(size);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contracts::{FolderStyle, ThumbnailFit};
+
+    fn cache_len() -> usize {
+        ICON_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    #[test]
+    fn svg_assets_load_rasterize_and_cache() {
+        let glyphs = [
+            "back",
+            "check",
+            "chevron-down",
+            "chevron-right",
+            "close",
+            "cloud",
+            "columns",
+            "copy",
+            "copy-path",
+            "cut",
+            "delete",
+            "disk",
+            "download",
+            "external-drive",
+            "eye",
+            "eye-off",
+            "file",
+            "file-text",
+            "film",
+            "forward",
+            "gallery",
+            "grid",
+            "hard-drive",
+            "home",
+            "image",
+            "info",
+            "layout-dashboard",
+            "list",
+            "locate",
+            "monitor",
+            "music",
+            "network",
+            "open",
+            "panel-left-close",
+            "panel-right",
+            "panel-left-open",
+            "paste",
+            "pin",
+            "pin-off",
+            "plus",
+            "preview",
+            "refresh",
+            "rename",
+            "search",
+            "send",
+            "settings",
+            "sort-updown",
+            "stopwatch",
+            "tag",
+            "tree",
+            "trash",
+            "up",
+            "app-window",
+            "disk-image",
+            "dropbox",
+            "eject",
+            "google-drive",
+            "icloud",
+            "onedrive",
+            "pane-layout-single",
+            "pane-layout-two-columns",
+            "pane-layout-two-rows",
+            "pane-layout-three-columns",
+            "pane-layout-three-rows",
+            "pane-layout-main-left-two-rows-right",
+            "pane-layout-main-right-two-rows-left",
+            "pane-layout-four-grid",
+            "pane-layout-four-columns",
+            "pane-layout-four-rows",
+            "pane-layout-main-left-three-rows-right",
+            "pane-layout-main-right-three-rows-left",
+        ];
+        for name in glyphs {
+            let svg = icon_svg(name).unwrap_or_else(|| panic!("missing glyph svg: {name}"));
+            assert!(svg.contains("viewBox=\"0 0 24 24\""), "{name}");
+            assert!(svg.contains("currentColor"), "{name}");
+        }
+        let folder_svg = icon_svg("folder").expect("missing folder svg");
+        assert!(folder_svg.contains("viewBox=\"0 0 24 24\""));
+        for key in [
+            "image",
+            "video",
+            "audio",
+            "pdf",
+            "doc",
+            "sheet",
+            "slide",
+            "text",
+            "markdown",
+            "code",
+            "archive",
+            "disk-image",
+            "font",
+            "executable",
+            "generic",
+        ] {
+            let svg = icon_svg(&format!("ft-{key}")).unwrap_or_else(|| panic!("ft-{key}"));
+            assert!(svg.contains("viewBox=\"0 0 24 24\""), "ft-{key}");
+            // 类型卡片只保留主色底与图形，不再带右下角的后缀胶囊（8×5、rx=2.5 的圆角矩形）。
+            assert!(!svg.contains("rx=\"2.5\""), "ft-{key} 不应再带胶囊角标");
+        }
+        for name in [
+            "settings-general",
+            "settings-appearance",
+            "settings-display",
+            "settings-sidebar",
+            "settings-files",
+            "settings-search",
+            "settings-openwith",
+            "settings-integrations",
+            "settings-shortcuts",
+            "settings-about",
+        ] {
+            assert!(icon_svg(name).is_some(), "{name}");
+        }
+        assert!(icon_svg("not-a-real-glyph").is_none());
+        let red = Color::hex(0xff0000);
+        assert!(icon_source("not-a-real-glyph", red, 24.0, 1.0).is_none());
+
+        let blue = Color::hex(0x0000ff);
+        assert_eq!(
+            glyph_source("not-a-real-glyph", red, 24.0, 1.0),
+            glyph_source("file", red, 24.0, 1.0)
+        );
+        assert_ne!(
+            glyph_source("back", red, 24.0, 1.0),
+            glyph_source("back", blue, 24.0, 1.0)
+        );
+        assert_eq!(
+            file_type_source("not-a-type", red, 16.0, 1.0),
+            file_type_source("generic", red, 16.0, 1.0)
+        );
+        match glyph_source("back", red, 24.0, 2.0) {
+            IconSource::Bitmap(bitmap) => assert_eq!(bitmap.size(), (48, 48)),
+            other => panic!("expected bitmap, got {other:?}"),
+        }
+        match glyph_source("back", red, 24.0, 1.0) {
+            IconSource::Bitmap(bitmap) => assert_eq!(bitmap.size(), (24, 24)),
+            other => panic!("expected bitmap, got {other:?}"),
+        }
+
+        let before = cache_len();
+        let _ = glyph_source("back", red, 24.0, 2.0);
+        assert_eq!(cache_len(), before, "same name/color/size should hit cache");
+        let _ = glyph_source("back", Color::hex(0x00ff00), 24.0, 2.0);
+        assert!(cache_len() > before, "new color should add a cache entry");
+
+        for descriptor in [
+            IconDescriptor::Glyph {
+                name: "back".into(),
+                tint: None,
+            },
+            IconDescriptor::FileType {
+                key: "image".into(),
+                badge: None,
+            },
+            IconDescriptor::Composite {
+                base: Box::new(IconDescriptor::FileType {
+                    key: "pdf".into(),
+                    badge: None,
+                }),
+                badge: "badge".into(),
+            },
+            IconDescriptor::Folder {
+                style: FolderStyle::Default,
+                cover: None,
+            },
+            IconDescriptor::AppIcon {
+                path: "/Applications/A.app".into(),
+            },
+            IconDescriptor::Thumbnail {
+                path: "/tmp/pic.png".into(),
+                fit: ThumbnailFit::Cover,
+            },
+        ] {
+            match icon_for_descriptor_source(&descriptor, red, 16.0, 2.0) {
+                IconSource::Bitmap(bitmap) => assert_eq!(bitmap.size(), (32, 32)),
+                other => panic!("expected bitmap, got {other:?}"),
+            }
+        }
+    }
+}

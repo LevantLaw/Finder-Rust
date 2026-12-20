@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 use crate::{AppError, FileEntry};
 
@@ -9,7 +8,7 @@ pub const DEFAULT_PAGE_SIZE: u32 = 500;
 /// 流式加载时每批枚举的条目数，默认 256 条。
 pub const DEFAULT_STREAM_BATCH_SIZE: u32 = 256;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDirRequest {
     pub path: String,
@@ -26,7 +25,7 @@ pub struct ListDirRequest {
     pub request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDirResponse {
     pub path: String,
@@ -39,7 +38,7 @@ pub struct ListDirResponse {
 }
 
 /// 流式目录加载的一批增量条目；`total` 是截至本批已产出的条目数，最终批次为目录总数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDirBatch {
     pub path: String,
@@ -48,7 +47,7 @@ pub struct ListDirBatch {
     pub is_final: bool,
 }
 
-/// 目录枚举能力。实现放在领域 crate，`src-tauri` 只通过这个契约调用。
+/// 目录枚举能力。实现放在领域 crate，界面层只通过这个契约调用。
 pub trait DirectoryListing: Send + Sync {
     fn list_dir(&self, request: &ListDirRequest) -> Result<ListDirResponse, AppError>;
 

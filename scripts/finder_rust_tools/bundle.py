@@ -1,8 +1,8 @@
-"""本地打包：编译 Swift 桥接程序，再调用 Tauri 构建 Finder-Rust.app。"""
+"""本地构建：编译 Swift 桥接程序，再构建 finder-desktop 可执行文件。"""
 import subprocess
 from pathlib import Path
 
-from .paths import REPO_ROOT, tauri_dir
+from .paths import REPO_ROOT, desktop_app_dir
 
 HELPERS = {
     "ShellBridge": "ShellBridge.swift",
@@ -15,7 +15,7 @@ def helper_sources_dir() -> Path:
 
 
 def helpers_output_dir() -> Path:
-    return tauri_dir() / "resources" / "bridges"
+    return desktop_app_dir() / "resources" / "bridges"
 
 
 def build_helpers(run=subprocess.run) -> Path:
@@ -37,26 +37,26 @@ def build_helpers(run=subprocess.run) -> Path:
     return output
 
 
-def find_app_bundle(debug: bool) -> Path:
-    profile = "debug" if debug else "release"
-    for target in (REPO_ROOT / "target", tauri_dir() / "target"):
-        bundle_dir = target / profile / "bundle" / "macos"
-        if bundle_dir.is_dir():
-            bundles = sorted(bundle_dir.glob("*.app"))
-            if bundles:
-                return bundles[0]
-    raise SystemExit("未找到构建出的 .app")
-
-
 def build_app(debug: bool = False, run=subprocess.run):
     build_helpers(run=run)
-    command = ["cargo", "tauri", "build", "--bundles", "app"]
-    if debug:
-        command.append("--debug")
-    print(f"$ {' '.join(command)}  ({REPO_ROOT / 'apps'})", flush=True)
-    result = run(command, cwd=REPO_ROOT / "apps")
+    command = ["cargo", "build", "-p", "finder-desktop"]
+    if not debug:
+        command.append("--release")
+    print(f"$ {' '.join(command)}  ({REPO_ROOT})", flush=True)
+    result = run(command, cwd=REPO_ROOT)
     if result.returncode != 0:
         return result.returncode
-    app = find_app_bundle(debug)
-    print(f"已生成: {app}")
+    profile = "debug" if debug else "release"
+    print(f"已生成: {REPO_ROOT / 'target' / profile / 'finder-desktop'}")
+    return 0
+
+
+def package_app(run=subprocess.run):
+    build_helpers(run=run)
+    command = ["cargo", "packager", "--release", "-p", "finder-desktop", "--formats", "app,dmg"]
+    print(f"$ {' '.join(command)}  ({REPO_ROOT})", flush=True)
+    result = run(command, cwd=REPO_ROOT)
+    if result.returncode != 0:
+        return result.returncode
+    print(f"已生成: {REPO_ROOT / 'target' / 'release' / 'Finder-Rust.app'}")
     return 0

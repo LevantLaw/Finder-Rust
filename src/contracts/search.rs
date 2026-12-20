@@ -1,9 +1,8 @@
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 use crate::AppError;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
     pub query: String,
@@ -17,7 +16,7 @@ pub struct SearchRequest {
 
 /// 搜索范围与过滤设置，对应 `HideSystemFiles` / `HideDotFiles` /
 /// `HideDotFolders` / `SearchPinyinEnabled` / 内容索引开关。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchOptions {
     pub hide_system_files: bool,
@@ -39,7 +38,7 @@ impl Default for SearchOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub path: String,
@@ -48,7 +47,7 @@ pub struct SearchHit {
     pub snippet: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchStatus {
     pub indexed: u32,
@@ -57,7 +56,7 @@ pub struct SearchStatus {
 }
 
 /// 流式搜索结果快照：索引补全过程中可多次返回，`done` 表示该请求已结束。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchStreamEvent {
     pub hits: Vec<SearchHit>,

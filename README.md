@@ -1,8 +1,8 @@
 # Finder-Rust
 
-<img src="apps/src/assets/logo.svg" width="128" height="128" alt="Finder-Rust logo">
+<img src="app/assets/app-icon/logo.svg" width="128" height="128" alt="Finder-Rust logo">
 
-Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Tauri v2、SolidJS、TypeScript 与 Rust 构建，适合希望在一个应用里完成文件浏览、整理、搜索、预览和传输的日常使用者，也适合希望基于现有结构继续开发的开发者。
+Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Rust 与 CPUI 构建，适合希望在一个应用里完成文件浏览、整理、搜索、预览和传输的日常使用者，也适合希望基于现有结构继续开发的开发者。
 
 - 项目仓库：<https://github.com/LevantLaw/Finder-Rust>
 - 发布版本：[GitHub Releases](https://github.com/LevantLaw/Finder-Rust/releases)
@@ -51,7 +51,7 @@ Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Tauri v2、Soli
 ### 磁盘、工具与照片分析
 
 - 可以查看和弹出磁盘，读取照片元数据并设置目录封面。
-- 支持图片和文档格式转换，提供插件管理和内置的文件转换插件。
+- 提供插件管理，可扫描并启停外部插件。
 - 照片分析默认关闭，开启后会在本机使用 macOS Vision 识别图片中的场景、文字和人物，并保存结果。
 
 ### 个性化与数据管理
@@ -62,12 +62,11 @@ Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Tauri v2、Soli
 
 ## 项目架构
 
-项目按前端、桌面外壳、Rust 领域模块、测试和脚本分层组织：
+项目按桌面应用、Rust 领域模块、桥接、测试和脚本分层组织：
 
 | 路径 | 作用 |
 | --- | --- |
-| `apps/` | SolidJS + TypeScript + Vite 前端，`src/features/` 按功能划分模块，`src/lib/` 放置 IPC、会话、快捷键与自动生成的 `bindings.ts`，`tests/` 放置前端测试 |
-| `apps/src-tauri/` | Tauri v2 桌面外壳与命令薄层，包含 `commands.rs`、`state.rs`、`native/` 下的 Objective-C++ 文件、`resources/bridges/` 下的 Swift 桥接产物和 `tauri.conf.json` |
+| `app/` | CPUI 桌面应用：界面层、逻辑模块、测试与 `locales/` 下的四种语言文案 |
 | `src/contracts/` | 纯数据契约、DTO、错误码与 trait，不依赖界面和平台实现 |
 | `src/fs-core/` | 目录枚举、文件操作、任务队列、侧栏、缩略图、废纸篓和目录监听 |
 | `src/preview/` | 文本、Markdown、Diff、Office、思维导图和压缩包解析 |
@@ -78,13 +77,12 @@ Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Tauri v2、Soli
 | `src/network/` | SMB、WebDAV、SFTP 与网络位置 |
 | `src/delivery/` | LocalSend、速递暂存区和 AirDrop 桥接 |
 | `src/system/` | 磁盘、照片元数据、Vision 图像分析、文件夹授权与系统桥接 |
-| `src/conversion/` | 图片和文档格式转换与插件系统 |
+| `src/plugins/` | 插件清单校验、扫描与启停 |
 | `src/migrate/` | 数据迁移、备份与回退 |
 | `src/icons/` | 根据路径和条目类型生成图标描述 |
 | `src/tests/` | 按 crate 存放 Rust 集成测试，`integration/` 放置跨 crate 测试 |
 | `bridges/macos/` | Swift 桥接源码，包括 ShellBridge、DeliveryMenuBar 和 OCR 辅助程序 |
-| `scripts/` | 构建与打包入口 `run.py`、DMG 工具、依赖方向检查、版本检查、本地化检查和脚本单元测试 |
-| `language/` | 简体中文、繁体中文、英文和法文四种界面文案 |
+| `scripts/` | 构建入口 `run.py`、DMG 工具、依赖方向检查、版本检查和脚本单元测试 |
 | `plugins/` | 内置插件清单 |
 
 ## 下载与安装
@@ -100,58 +98,52 @@ Finder-Rust 是一款面向 macOS 的开源文件管理器，用 Tauri v2、Soli
 
 ### 从源码构建安装
 
-准备 macOS 13 或更高版本、Rust stable、Node.js 22、pnpm 11.23.0、Python 3 和 Xcode 命令行工具，并安装提供 `cargo tauri` 命令的 Tauri CLI（`cargo install tauri-cli`）。
+准备 macOS 13 或更高版本、Rust stable、Python 3 和 Xcode 命令行工具。
 
-1. 在 `apps/` 目录安装依赖并构建前端：
-
-   ```sh
-   cd apps
-   pnpm install --frozen-lockfile
-   pnpm build
-   ```
-
-2. 回到仓库根目录，用脚本编译 Swift 桥接程序并打包应用：
+1. 在仓库根目录用脚本编译 Swift 桥接程序并构建应用：
 
    ```sh
-   cd ..
    python3 scripts/run.py release build
    ```
 
-   脚本会调用 `swiftc` 编译 `bridges/macos/` 下的桥接程序，再执行 `cargo tauri build --bundles app`，产物位于 `target/release/bundle/macos/Finder-Rust.app`。也可以手动进入 `apps/` 执行 `cargo tauri build --bundles app`，离线构建时在末尾加 `-- --offline`。
+   脚本会调用 `swiftc` 编译 `bridges/macos/` 下的桥接程序到 `app/resources/bridges/`，再执行 `cargo build --release -p finder-desktop`，产物位于 `target/release/finder-desktop`。也可以手动执行 `cargo build --release -p finder-desktop`，离线构建时在末尾加 `--offline`。
 
-3. 把 `target/release/bundle/macos/Finder-Rust.app` 复制到 Applications 目录后打开。需要磁盘映像时，可执行 `python3 scripts/run.py release create-dmg target/release/bundle/macos/Finder-Rust.app target/release/bundle/dmg/Finder-Rust-1.0.0-macos-arm64.dmg`。
+2. 打包成应用包与磁盘映像：
+
+   ```sh
+   cargo install cargo-packager --locked   # 首次需要
+   cargo packager --release -p finder-desktop --formats app,dmg
+   ```
+
+   cargo-packager 会先执行 `before-packaging-command` 编译桥接程序并构建 release 二进制，产物位于 `target/release/Finder-Rust.app` 与 `target/release/Finder-Rust_<version>_aarch64.dmg`。也可以运行 `python3 scripts/run.py release package` 一次完成。需要手工制作磁盘映像时，可执行 `python3 scripts/run.py release create-dmg <Finder-Rust.app> <输出路径.dmg>`。
 
 ## 二次开发
 
 ### 开发环境
 
-- 需要 macOS 13 或更高版本、Rust stable、Node.js 22、pnpm 11.23.0、Python 3 和 Xcode 命令行工具。
-- Xcode 命令行工具用于 Rust 链接所需的 clang 与 macOS SDK，也用于编译项目中的 Objective-C++ 文件和 Swift 桥接程序。执行 `xcode-select --install` 安装即可，不需要完整 Xcode。
-- 安装 Tauri CLI：`cargo install tauri-cli`。
+- 需要 macOS 13 或更高版本、Rust stable、Python 3 和 Xcode 命令行工具。
+- Xcode 命令行工具用于 Rust 链接所需的 clang 与 macOS SDK，也用于编译项目中的 Swift 桥接程序。执行 `xcode-select --install` 安装即可，不需要完整 Xcode。
+- 依赖方向检查与版本检查脚本需要 Node.js 22。
 
 ### 启动开发
 
 ```sh
-cd apps
-pnpm install --frozen-lockfile
-pnpm dev          # 只启动 Vite 前端开发服务器
-cargo tauri dev   # 启动桌面窗口，会自动调用 pnpm dev
+cargo run -p finder-desktop
 ```
 
 ### 修改代码与契约
 
 - 数据契约、DTO 与 trait 放在 `src/contracts/`，业务逻辑放在对应的 `src/*` crate。
-- `apps/src-tauri/src/commands.rs` 只做参数校验与转发，新增命令需要在 `apps/src-tauri/src/lib.rs` 的 `collect_commands!` 中注册。
-- 修改契约或命令后运行 `cargo test --offline -p finder-rust --test bindings`，重新生成 `apps/src/lib/bindings.ts`，不要手工编辑该文件。
-- 在 `apps/src/lib/ipc.ts` 补充前端调用封装，并在 `apps/src/features/` 中使用。
+- 应用服务层放在 `src/app-services/`，界面层在 `app/src/`，直接调用服务层，不经过 IPC。
+- 界面控件与渲染使用 CPUI（`vendor/cpui`）。
 
 ### 测试与文案
 
 - Rust 集成测试放在 `src/tests/<crate>/`，并在对应 crate 的 `Cargo.toml` 中添加 `[[test]]` 条目；跨 crate 测试放在 `src/tests/integration/`。
-- 前端测试放在 `apps/tests/` 下，文件名以 `.test.ts` 结尾，使用 `node:test` 与 `node:assert/strict`。
-- 界面文案修改 `language/` 下的四个 JSON 文件，保持 key 一致，然后运行 `node scripts/check-locales.mjs`。
-- 版本号需要同时修改 `Cargo.toml`、`apps/package.json`、`apps/src-tauri/tauri.conf.json` 与 `scripts/pyproject.toml`，具体说明见 `docs/release.md`。
-- 快速检查可运行 `python3 scripts/run.py testing run --quick`，它会执行依赖方向检查、版本检查、本地化检查和脚本单元测试。
+- 桌面应用的测试放在 `app/tests/`。
+- 界面文案修改 `app/locales/*/app.ftl`，保持四种语言的 key 一致，然后运行 `cargo test -p finder-desktop --test i18n --offline`。
+- 版本号需要同时修改 `Cargo.toml` 与 `scripts/pyproject.toml`，具体说明见 `docs/release.md`。
+- 快速检查可运行 `python3 scripts/run.py testing run --quick`，它会执行依赖方向检查、版本检查、译文完整性测试和脚本单元测试。
 
 ## 许可证与第三方声明
 

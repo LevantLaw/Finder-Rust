@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 检查项目各处声明的版本号是否一致。只用 Node 标准库，可直接 `node scripts/check-version.mjs`。
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,16 +41,8 @@ function pyprojectVersion() {
 
 const versions = new Map([
   ["Cargo.toml [workspace.package]", cargoWorkspaceVersion()],
-  ["apps/package.json", JSON.parse(read("apps/package.json")).version],
-  ["apps/src-tauri/tauri.conf.json", JSON.parse(read("apps/src-tauri/tauri.conf.json")).version],
   ["scripts/pyproject.toml", pyprojectVersion()],
 ]);
-
-for (const name of readdirSync(join(root, "apps/src-tauri"))) {
-  if (!/^tauri\..+\.conf\.json$/.test(name)) continue;
-  const config = JSON.parse(read(`apps/src-tauri/${name}`));
-  if (config.version !== undefined) versions.set(`apps/src-tauri/${name}`, config.version);
-}
 
 const expected = versions.get("Cargo.toml [workspace.package]");
 const errors = [];

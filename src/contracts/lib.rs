@@ -1,9 +1,8 @@
 //! 纯数据契约：零 UI、零平台依赖。
 //!
-//! 其他 crate 之间只通过这里交互；`src-tauri` 也只返回这里定义的类型。
+//! 其他 crate 之间只通过这里交互；界面层也只返回这里定义的类型。
 
 mod bridge;
-mod convert;
 mod delivery;
 mod dir;
 mod disk;
@@ -27,7 +26,6 @@ mod tags;
 mod theme;
 
 pub use bridge::{BridgeStatus, PlatformBridge};
-pub use convert::{ConvertDocumentRequest, ConvertImageRequest, ConvertService};
 pub use delivery::{
     DeliveryService, FileDeliveryEntry, LocalSendDevice, LocalSendIncomingFile,
     LocalSendIncomingRequest, LocalSendSendResult, LocalSendStatus,

@@ -51,15 +51,11 @@ const contractsToml = join(contractsDir, "Cargo.toml");
 if (pathDeps(contractsToml).size > 0) {
   errors.push("src/contracts 不能依赖其他 workspace crate");
 }
-if (/^tauri\s*=/m.test(readFileSync(contractsToml, "utf8"))) {
-  errors.push("src/contracts 不能依赖 tauri");
-}
 
 for (const crate of readdirSync(join(root, "src"))) {
   const dir = join(root, "src", crate);
-  if (crate === "contracts" || !existsSync(join(dir, "Cargo.toml"))) continue;
-  const toml = readFileSync(join(dir, "Cargo.toml"), "utf8");
-  if (/^tauri\s*=/m.test(toml)) errors.push(`src/${crate} 不能依赖 tauri`);
+  // app-services 是应用服务层，负责组合各领域 crate，不受“只能经 contracts 交互”约束。
+  if (crate === "contracts" || crate === "app-services" || !existsSync(join(dir, "Cargo.toml"))) continue;
   for (const dep of pathDeps(join(dir, "Cargo.toml"))) {
     if (dep !== "contracts") {
       errors.push(`src/${crate} 不能直接依赖 ${dep}，只能经 contracts 交互`);
@@ -73,23 +69,6 @@ for (const crate of readdirSync(join(root, "src"))) {
         errors.push(`${rel(file)} 直接引用了 ${pkg}，只能经 contracts 交互`);
       }
     }
-  }
-}
-
-const appSrc = join(root, "apps/src");
-const forbiddenImports = [
-  /from\s+["']node:(?:fs|path|os|child_process)(?:["'/])/,
-  /from\s+["'](?:fs|path|os|child_process)["']/,
-  /from\s+["']@tauri-apps\/plugin-/,
-];
-for (const file of walk(appSrc, [".ts", ".tsx"])) {
-  const source = readFileSync(file, "utf8");
-  const relativePath = rel(file);
-  for (const pattern of forbiddenImports) {
-    if (pattern.test(source)) errors.push(`${relativePath} 直接访问了文件系统或 OS，只能经 lib/ipc`);
-  }
-  if (!relativePath.startsWith("apps/src/lib/") && /\binvoke\s*\(/.test(source)) {
-    errors.push(`${relativePath} 直接调用 invoke，只能经 lib/ipc`);
   }
 }
 

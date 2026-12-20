@@ -30,6 +30,10 @@ impl Default for FsOps {
 impl FsOps {
     pub fn new() -> Self {
         let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        // 测试用：指定本地废纸篓目录，走目录模拟而不调用系统 NSFileManager。
+        if let Some(dir) = std::env::var_os("FINDER_RUST_TRASH_DIR") {
+            return Self::with_trash_dir(PathBuf::from(dir));
+        }
         Self {
             trash_dir: home.join(".Trash"),
             trash_map_path: default_trash_map_path(&home),

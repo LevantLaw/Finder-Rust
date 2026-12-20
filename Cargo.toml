@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/cpui", ".cpui"]
 members = [
   "src/contracts",
   "src/icons",
@@ -12,27 +13,25 @@ members = [
   "src/network",
   "src/delivery",
   "src/system",
-  "src/conversion",
+  "src/plugins",
   "src/migrate",
+  "src/app-services",
   "src/tests/integration",
-  "apps/src-tauri",
+  "app",
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
+rust-version = "1.89"
 license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-specta = { version = "=2.0.0-rc.29", features = ["derive"] }
-specta-typescript = "0.0.16"
-tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
-tauri = { version = "2" }
-tauri-build = { version = "2" }
 thiserror = "2"
 rusqlite = "0.44"
+cpui = { path = "vendor/cpui/crates/cpui", features = ["jpeg", "webp", "i18n"] }
 
 contracts = { path = "src/contracts" }
 icons = { path = "src/icons" }
@@ -45,5 +44,78 @@ rename = { path = "src/rename" }
 network = { path = "src/network" }
 delivery = { path = "src/delivery" }
 system = { path = "src/system" }
-conversion = { path = "src/conversion" }
+plugins = { path = "src/plugins" }
 migrate = { path = "src/migrate" }
+app-services = { path = "src/app-services" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Optimize dependencies and pixel compositing in dev builds, or interaction is too slow to judge.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.package.cpui-render]
+opt-level = 2
+
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Platform glue, segmentation tables and font parsing are off the frame path: optimize for size.
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.accesskit_macos]
+opt-level = "s"
+[profile.release.package.accesskit_winit]
+opt-level = "s"
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+[profile.release.package.objc2]
+opt-level = "s"
+[profile.release.package.objc2-app-kit]
+opt-level = "s"
+[profile.release.package.objc2-foundation]
+opt-level = "s"
+[profile.release.package.objc2-core-foundation]
+opt-level = "s"
+[profile.release.package.objc2-core-graphics]
+opt-level = "s"
+[profile.release.package.objc2-core-text]
+opt-level = "s"
+[profile.release.package.objc2-io-surface]
+opt-level = "s"
+[profile.release.package.objc2-quartz-core]
+opt-level = "s"
+[profile.release.package.core-graphics]
+opt-level = "s"
+[profile.release.package.core-foundation]
+opt-level = "s"
+[profile.release.package.icu_segmenter]
+opt-level = "s"
+[profile.release.package.icu_segmenter_data]
+opt-level = "s"
+[profile.release.package.icu_locale_fallback_data]
+opt-level = "s"
+[profile.release.package.icu_provider]
+opt-level = "s"
+[profile.release.package.icu_collections]
+opt-level = "s"
+[profile.release.package.tracing]
+opt-level = "s"
+[profile.release.package.tracing-core]
+opt-level = "s"
+[profile.release.package.hashbrown]
+opt-level = "s"
+[profile.release.package.harfrust]
+opt-level = "s"
+[profile.release.package.read-fonts]
+opt-level = "s"
+[profile.release.package.font-types]
+opt-level = "s"

@@ -1,0 +1,44 @@
+[package]
+name = "finder-desktop"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cpui.workspace = true
+app-services.workspace = true
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+resvg = { version = "0.50", default-features = false }
+usvg = { version = "0.50", default-features = false }
+tiny-skia = "0.12"
+base64 = "0.22"
+
+[dev-dependencies]
+cpui-test = { path = "../vendor/cpui/crates/cpui-test" }
+
+[package.metadata.packager]
+product-name = "Finder-Rust"
+identifier = "top.finder-rust"
+description = "Finder-Rust 桌面文件管理器"
+authors = ["Finder-Rust"]
+category = "Utility"
+icons = [
+    "assets/app-icon/32x32.png",
+    "assets/app-icon/128x128.png",
+    "assets/app-icon/128x128@2x.png",
+    "assets/app-icon/icon.png",
+    "assets/app-icon/icon.icns",
+]
+before-packaging-command = "cd .. && python3 scripts/run.py release build && triple=$(rustc -vV | awk '/^host: /{print $2}') && cp app/resources/bridges/ShellBridge app/resources/bridges/ShellBridge-$triple && cp app/resources/bridges/DeliveryMenuBar app/resources/bridges/DeliveryMenuBar-$triple"
+external-binaries = [
+    "resources/bridges/ShellBridge",
+    "resources/bridges/DeliveryMenuBar",
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "13.0"
+signing-identity = "-"
+entitlements = "Entitlements.plist"

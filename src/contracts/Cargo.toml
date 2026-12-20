@@ -10,7 +10,6 @@ path = "lib.rs"
 
 [dependencies]
 serde.workspace = true
-specta.workspace = true
 thiserror.workspace = true
 
 [[test]]

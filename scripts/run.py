@@ -16,8 +16,10 @@ def main(argv=None) -> int:
     release = groups.add_parser("release", help="本地构建与 DMG 打包")
     release_commands = release.add_subparsers(dest="command", required=True)
 
-    build_cmd = release_commands.add_parser("build", help="编译桥接程序并构建 Finder-Rust.app")
+    build_cmd = release_commands.add_parser("build", help="编译桥接程序并构建 finder-desktop 可执行文件")
     build_cmd.add_argument("--debug", action="store_true")
+
+    release_commands.add_parser("package", help="编译桥接程序并用 cargo-packager 生成 Finder-Rust.app 与 DMG")
 
     create = release_commands.add_parser("create-dmg", help="创建 DMG")
     create.add_argument("source")
@@ -26,12 +28,14 @@ def main(argv=None) -> int:
     testing = groups.add_parser("testing", help="本地检查与完整验证")
     testing_commands = testing.add_subparsers(dest="command", required=True)
     run_tests = testing_commands.add_parser("run", help="运行全部检查")
-    run_tests.add_argument("--quick", action="store_true", help="只跑依赖、版本、本地化和脚本单元测试")
+    run_tests.add_argument("--quick", action="store_true", help="只跑依赖方向、版本、译文完整性和脚本单元测试")
 
     args = parser.parse_args(argv)
     if args.group == "release":
         if args.command == "build":
             return bundle.build_app(args.debug)
+        if args.command == "package":
+            return bundle.package_app()
         if args.command == "create-dmg":
             return dmg.create_dmg(args.source, args.output)
     if args.group == "testing":

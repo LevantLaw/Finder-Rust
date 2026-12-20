@@ -1,10 +1,9 @@
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 use crate::{AppError, TaskKind};
 
 /// 目标已存在时的处理方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConflictAction {
     Skip,
@@ -13,7 +12,7 @@ pub enum ConflictAction {
     ReplaceOlder,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpFailure {
     pub path: String,
@@ -21,7 +20,7 @@ pub struct OpFailure {
 }
 
 /// 一项完成的源路径与最终路径（KeepBoth 时两者名字不同），撤销时用来还原。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpPair {
     pub source: String,
@@ -29,7 +28,7 @@ pub struct OpPair {
 }
 
 /// 批量操作的结果：每项要么完成（含最终路径，KeepBoth 时会改名），要么跳过或失败。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpReport {
     pub completed: Vec<String>,

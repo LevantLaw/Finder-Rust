@@ -4,9 +4,26 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-21
+
+### Added
+
+- 基于 CPUI 的纯 Rust 桌面应用 `app/`（包名 `finder-desktop`），以 Rust 重写文件浏览、工作台、搜索、预览、批量重命名、设置、迁移与沙盒授权等界面。
+- 新增 `src/app-services` 服务层 crate，集中提供文件操作、首页脚本、照片分析、设置系统、应用查找与图标读取等能力。
+- 新增独立的 `src/plugins` crate，负责插件清单校验、扫描与执行。
+- 引入 vendored 的 CPUI 界面框架源码（`vendor/cpui`），作为桌面应用的界面与渲染依赖。
+- 桌面应用提供简体中文、繁体中文、英文与法文四种界面语言（`app/locales`）。
+
+### Changed
+
+- 打包从 Tauri 迁移到 cargo-packager，使用 `cargo packager --release -p finder-desktop --formats app,dmg` 生成 `.app` 与 `.dmg`，打包配置移到 `app/Cargo.toml` 的 `[package.metadata.packager]`。
+
 ### Removed
 
 - 移除未采用的商业分发与在线服务相关模块，项目仅保留本地构建与 GitHub Releases 发布流程。
+- 删除旧 Tauri 桌面外壳、SolidJS 前端构建链与旧语言 JSON，桌面应用统一由纯 Rust 的 `finder-desktop` 提供。
+- 移除契约层 `specta::Type` 派生与对应的 workspace 依赖。
+- 移除图片与文档格式转换功能（转换页签、`src/conversion` 转换服务、`ConvertService` 契约、内置 FileConversion 插件与相关文案）；插件管理保留在独立 crate `src/plugins`。
 
 ## [1.0.0] - 2026-12-19
 
@@ -22,7 +39,7 @@
 - 标签与收藏：标签 CRUD、文件标签、0–5 星评级、嵌套收藏夹及环检测。
 - 设置与外观：SQLite 设置持久化、浅色/深色/跟随系统主题、9 款背景预设、文件夹样式与不透明度、快捷键改键与冲突检测、诊断信息、默认打开方式页签与 4 种语言（zh-CN、zh-Hant、en、fr）。
 - 网络与传输：SMB/WebDAV 地址解析与系统挂载、局域网服务发现、SFTP 浏览与读写、网络位置持久化；LocalSend v2 收发、速递暂存区、AirDrop 桥接与菜单栏入口。
-- 磁盘与工具：磁盘列表与弹出、照片元数据与目录封面、图片/文档格式转换、插件管理与内置 FileConversion 插件。
+- 磁盘与工具：磁盘列表与弹出、照片元数据与目录封面、插件管理。
 - 照片 AI 分析：默认关闭，开启后对索引目录中的图片执行场景分类、OCR 与人物检测，结果持久化并写入搜索索引，支持失败记录与统计；依赖 macOS Vision。
 - 沙盒权限：安全作用域书签、授权目录管理与撤销、不可用目录重试，以及文件拖拽、QuickLook、文件承诺等原生桥接。
 - 数据迁移：会话快照转换、数据库备份与回退。

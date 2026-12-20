@@ -1,0 +1,212 @@
+//! S7d 窗口骨架测试：窗口表、主窗口关闭隐藏与 Dock 重开、新建/关闭/全屏命令、
+//! 顶栏双击最大化与标题。
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use cpui::{App, FrameOutput, Shortcut, Window};
+use cpui_test::{Harness, Role, Setup};
+use finder_desktop::i18n::tr0;
+use finder_desktop::shortcuts::build_keymap;
+use finder_desktop::ui::FinderApp;
+use finder_desktop::workspace::WorkspacePage;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct Fixture {
+    root: PathBuf,
+    db_root: PathBuf,
+    previous_home: Option<OsString>,
+    previous_db: Option<OsString>,
+    previous_thumbs: Option<OsString>,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("finder-s7d-{name}-{}", std::process::id()));
+        let db_root =
+            std::env::temp_dir().join(format!("finder-s7d-{name}-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&db_root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&db_root).unwrap();
+        let previous_home = std::env::var_os("HOME");
+        let previous_db = std::env::var_os("FINDER_RUST_DB_PATH");
+        let previous_thumbs = std::env::var_os("FINDER_RUST_THUMBNAIL_CACHE");
+        std::env::set_var("HOME", &root);
+        std::env::set_var("FINDER_RUST_DB_PATH", db_root.join("index.db"));
+        std::env::set_var("FINDER_RUST_THUMBNAIL_CACHE", db_root.join("thumbnails"));
+        Self {
+            root,
+            db_root,
+            previous_home,
+            previous_db,
+            previous_thumbs,
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(home) = self.previous_home.take() {
+            std::env::set_var("HOME", home);
+        }
+        if let Some(db) = self.previous_db.take() {
+            std::env::set_var("FINDER_RUST_DB_PATH", db);
+        }
+        if let Some(thumbs) = self.previous_thumbs.take() {
+            std::env::set_var("FINDER_RUST_THUMBNAIL_CACHE", thumbs);
+        } else {
+            std::env::remove_var("FINDER_RUST_THUMBNAIL_CACHE");
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.db_root);
+    }
+}
+
+fn wait_for<F>(harness: &mut Harness<FinderApp>, what: &str, check: F) -> FrameOutput
+where
+    F: Fn(&Harness<FinderApp>) -> bool,
+{
+    for _ in 0..1500 {
+        let out = harness.frame();
+        if check(harness) {
+            return out;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn setup(name: &str) -> (Fixture, Harness<FinderApp>) {
+    let fixture = Fixture::new(name);
+    std::fs::write(fixture.root.join("alpha.txt"), b"alpha").unwrap();
+    std::fs::write(fixture.root.join("beta.txt"), b"beta").unwrap();
+    std::fs::create_dir_all(fixture.root.join("subdir")).unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    harness.ctx.set_keymap(build_keymap());
+    wait_for(&mut harness, "initial listing", |harness| {
+        harness.find(Role::Label, "alpha.txt").is_some()
+    });
+    (fixture, harness)
+}
+
+#[test]
+fn main_window_close_hides_and_reopen_shows() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("close-hide");
+
+    // 主窗口关闭请求被拒绝并记入 hide_on_close；非主窗口照常关闭。
+    assert!(!harness.app.close_requested(Window::MAIN));
+    assert!(harness.app.close_requested(Window::named(("main", 9))));
+    assert_eq!(harness.app.active_window(), Window::MAIN);
+
+    let actions = harness.app.debug_update_actions(false, &[Window::MAIN]);
+    assert_eq!(actions.hide, Some(Window::MAIN));
+    assert_eq!(actions.show, None);
+    assert_eq!(actions.focus, None);
+    assert!(!actions.quit);
+
+    // Dock 重开：产生显示与聚焦请求。
+    let actions = harness.app.debug_update_actions(true, &[Window::MAIN]);
+    assert_eq!(actions.hide, None);
+    assert_eq!(actions.show, Some(Window::MAIN));
+    assert_eq!(actions.focus, Some(Window::MAIN));
+    assert!(!actions.quit);
+
+    // 没有窗口时才退出。
+    let actions = harness.app.debug_update_actions(false, &[]);
+    assert!(actions.quit);
+    assert_eq!(actions.show, None);
+}
+
+#[test]
+fn new_close_and_fullscreen_commands() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("commands");
+
+    // cmd+n：请求打开命名的新窗口。
+    let out = harness.shortcut(Shortcut::parse("cmd-n").unwrap());
+    let expected = Window::named(("main", 1));
+    assert!(
+        out.open_windows
+            .iter()
+            .any(|(window, _)| *window == expected),
+        "open_windows should request the named window"
+    );
+
+    // 第二次新建用下一个编号。
+    let out = harness.shortcut(Shortcut::parse("cmd-n").unwrap());
+    assert!(out
+        .open_windows
+        .iter()
+        .any(|(window, _)| *window == Window::named(("main", 2))));
+
+    // cmd+w：发出关闭请求，不崩溃。
+    let out = harness.shortcut(Shortcut::parse("cmd-w").unwrap());
+    assert!(out.request_close);
+
+    // cmd+ctrl+f：切换全屏。
+    let out = harness.shortcut(Shortcut::parse("cmd-ctrl-f").unwrap());
+    assert_eq!(out.fullscreen, Some(true));
+    let out = harness.shortcut(Shortcut::parse("cmd-ctrl-f").unwrap());
+    assert_eq!(out.fullscreen, Some(false));
+    harness.frame();
+}
+
+/// 取最近一次交互帧里发出的标题；标题只在变化时发，可能要再抽几帧等状态落定。
+fn next_title(harness: &mut Harness<FinderApp>, first: Option<String>) -> Option<String> {
+    if first.is_some() {
+        return first;
+    }
+    for _ in 0..500 {
+        let out = harness.frame();
+        if out.title.is_some() {
+            return out.title;
+        }
+    }
+    None
+}
+
+#[test]
+fn top_bar_double_click_maximizes_and_title_follows_navigation() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("title");
+    let home_name = fixture
+        .root
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(harness.app.window_title(), home_name);
+
+    // 进入子目录后标题跟着变成目录名。
+    let clicked = harness.double_click(Role::Label, "subdir");
+    wait_for(&mut harness, "entered subdir", |harness| {
+        harness.app.current_path().ends_with("/subdir")
+    });
+    assert_eq!(harness.app.window_title(), "subdir");
+    let title = next_title(&mut harness, clicked.title);
+    assert_eq!(title.as_deref(), Some("subdir"));
+
+    // 工作区页面标题回到应用名。
+    let clicked = harness.click(Role::Link, &tr0("toolbar.more.tools"));
+    wait_for(&mut harness, "tools page", |harness| {
+        harness.app.workspace_page() == Some(WorkspacePage::Tools)
+    });
+    assert_eq!(harness.app.window_title(), "Finder");
+    let title = next_title(&mut harness, clicked.title);
+    assert_eq!(title.as_deref(), Some("Finder"));
+
+    // 双击顶栏请求最大化。
+    let out = harness.double_click(Role::Label, "Finder");
+    let out = if out.window_maximized.is_some() {
+        out
+    } else {
+        harness.frame()
+    };
+    assert_eq!(out.window_maximized, Some(true));
+}

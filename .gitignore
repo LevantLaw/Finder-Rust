@@ -1,15 +1,8 @@
 .claude/
-.node_modules/
-.pnpm-store/
+.cpui/
 
 /target
-/apps/node_modules
-/apps/dist
-/apps/src-tauri/target
-/apps/src-tauri/gen
 .DS_Store
-
-/apps/src-tauri/resources/bridges
 
 # Signing and secrets
 *.p12
@@ -48,3 +41,8 @@ __pycache__/
 .vscode/
 *.swp
 Thumbs.db
+
+/app/resources/bridges/
+
+# Internal refactor planning docs
+/docs/cpui-refactor-261220/
