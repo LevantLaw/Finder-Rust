@@ -248,3 +248,63 @@ fn create_folder_and_rename_validate_names() {
     assert!(ops.rename(&other, "renamed").is_err());
     assert!(ops.rename(&other, "a/b").is_err());
 }
+
+struct AlwaysCancel;
+
+impl contracts::OperationControl for AlwaysCancel {
+    fn checkpoint(&self) -> Result<(), contracts::AppError> {
+        Err(contracts::AppError::new(
+            contracts::ErrorCode::Cancelled,
+            "cancelled",
+        ))
+    }
+}
+
+#[test]
+fn replace_cancelled_preserves_existing_target() {
+    let root = TempDir::new("replace-cancel");
+    let src_dir = root.path().join("src");
+    let dst_dir = root.path().join("dst");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let src = src_dir.join("doc.txt");
+    let dst = dst_dir.join("doc.txt");
+    fs::write(&src, "new-data").unwrap();
+    fs::write(&dst, "important-old-data").unwrap();
+
+    let ops = FsOps::new();
+    let err = ops
+        .copy_with_control(
+            &[src.to_string_lossy().into_owned()],
+            &dst_dir.to_string_lossy(),
+            ConflictAction::Replace,
+            &AlwaysCancel,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, contracts::ErrorCode::Cancelled);
+    // 取消后原目标文件内容必须完整保留，不能被提前删除。
+    assert_eq!(fs::read_to_string(&dst).unwrap(), "important-old-data");
+    assert_eq!(fs::read_to_string(&src).unwrap(), "new-data");
+}
+
+#[test]
+fn move_into_own_subdirectory_fails_without_copying() {
+    let root = TempDir::new("move-self-sub");
+    let parent = root.path().join("folder");
+    let child = parent.join("sub");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(parent.join("a.txt"), "hello").unwrap();
+
+    let ops = FsOps::new();
+    let report = ops
+        .move_entries(
+            &[parent.to_string_lossy().into_owned()],
+            &child.to_string_lossy(),
+            ConflictAction::KeepBoth,
+        )
+        .unwrap();
+    assert!(!report.failures.is_empty());
+    assert!(parent.join("a.txt").is_file());
+    assert!(!child.join("folder").exists());
+}

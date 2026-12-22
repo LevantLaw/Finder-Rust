@@ -206,6 +206,42 @@ fn presets_round_trip() {
     let saved = svc.save_preset(preset).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(svc.list_presets().unwrap()[0].name, "加日期");
-    assert!(svc.delete_preset("加日期").unwrap().is_empty());
+    assert_eq!(svc.delete_preset("加日期").unwrap().len(), 0);
     let _ = PathBuf::new();
+}
+
+#[test]
+fn swap_rename_and_undo_preserves_both_files() {
+    let dir = std::env::temp_dir().join(format!("finder-rust-rename-swap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    fs::write(&a, "content-A").unwrap();
+    fs::write(&b, "content-B").unwrap();
+
+    let svc = manager();
+    let mut req = request(
+        vec![
+            entry(&a.to_string_lossy(), false),
+            entry(&b.to_string_lossy(), false),
+        ],
+        vec![],
+    );
+    req.manual_names
+        .insert(a.to_string_lossy().into_owned(), "b.txt".into());
+    req.manual_names
+        .insert(b.to_string_lossy().into_owned(), "a.txt".into());
+
+    let report = svc.execute(&req).unwrap();
+    assert!(report.failures.is_empty());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "content-B");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "content-A");
+
+    let undo = svc.undo().unwrap();
+    assert!(undo.failures.is_empty());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "content-A");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "content-B");
+
+    let _ = fs::remove_dir_all(&dir);
 }

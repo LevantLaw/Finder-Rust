@@ -366,14 +366,15 @@ fn transfer_one(
     let meta = fs::symlink_metadata(source)?;
     let name = file_name(source)?;
     let mut target = dest_dir.join(&name);
-    if target == source {
+    if target == source || same_canonical_path(source, &target) {
         return Ok(TransferOutcome::Skipped);
     }
+    let mut replace_existing = false;
     if let Ok(dest_meta) = target.symlink_metadata() {
         match conflict {
             ConflictAction::Skip => return Ok(TransferOutcome::Skipped),
             ConflictAction::KeepBoth => target = unique_path(&target, meta.is_dir()),
-            ConflictAction::Replace => remove_existing(&target)?,
+            ConflictAction::Replace => replace_existing = true,
             ConflictAction::ReplaceOlder => {
                 let same_kind = meta.is_dir() == dest_meta.is_dir();
                 let dest_is_newer = match (meta.modified(), dest_meta.modified()) {
@@ -383,9 +384,35 @@ fn transfer_one(
                 if !same_kind || dest_is_newer {
                     return Ok(TransferOutcome::Skipped);
                 }
-                remove_existing(&target)?;
+                replace_existing = true;
             }
         }
+    }
+    if replace_existing {
+        let staging = staging_path(dest_dir, &name);
+        let result = if is_move {
+            move_recursive(source, &staging, &meta, control)
+        } else {
+            copy_recursive(source, &staging, &meta, control)
+        };
+        if let Err(err) = result {
+            if source.symlink_metadata().is_ok() {
+                let _ = remove_existing(&staging);
+            }
+            return Err(err);
+        }
+        let backup = staging_path(dest_dir, &format!("{name}.bak"));
+        if let Err(err) = fs::rename(&target, &backup) {
+            let _ = remove_existing(&staging);
+            return Err(err.into());
+        }
+        if let Err(err) = fs::rename(&staging, &target) {
+            let _ = fs::rename(&backup, &target);
+            let _ = remove_existing(&staging);
+            return Err(err.into());
+        }
+        let _ = remove_existing(&backup);
+        return Ok(TransferOutcome::Completed(target));
     }
     let result = if is_move {
         move_recursive(source, &target, &meta, control)
@@ -499,6 +526,34 @@ fn copy_recursive(
     Ok(())
 }
 
+fn same_canonical_path(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn staging_path(dir: &Path, name: &str) -> PathBuf {
+    let pid = std::process::id();
+    for i in 0u32..10_000 {
+        let candidate = dir.join(format!(".finder-rust-stage-{pid}-{i}-{name}"));
+        if candidate.symlink_metadata().is_err() {
+            return candidate;
+        }
+    }
+    dir.join(format!(".finder-rust-stage-{pid}-{name}"))
+}
+
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    const EXDEV: i32 = 18;
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(EXDEV) {
+        return true;
+    }
+    err.kind() == std::io::ErrorKind::CrossesDevices
+}
+
 fn move_recursive(
     source: &Path,
     target: &Path,
@@ -508,8 +563,8 @@ fn move_recursive(
     control.checkpoint()?;
     match fs::rename(source, target) {
         Ok(()) => Ok(()),
-        Err(_) if meta.is_dir() || meta.is_file() => {
-            // 跨卷移动退回复制后删除。
+        Err(err) if is_cross_device_error(&err) && (meta.is_dir() || meta.is_file()) => {
+            // 仅在跨卷移动（EXDEV）时退回复制后删除。
             copy_recursive(source, target, meta, control)?;
             control.checkpoint()?;
             remove_existing(source)?;

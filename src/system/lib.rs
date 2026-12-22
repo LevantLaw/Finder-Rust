@@ -1,5 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use contracts::{
     AppError, BridgeStatus, DiskInfo, DiskService, ErrorCode, PhotoCover, PhotoMetadata,
@@ -14,6 +16,7 @@ pub use vision::VisionPhotoAnalyzer;
 
 pub struct SystemManager {
     bridge_helper: Option<PathBuf>,
+    disk_info_cache: Mutex<HashMap<(String, String), DiskInfoFields>>,
 }
 
 impl Default for SystemManager {
@@ -33,13 +36,17 @@ impl SystemManager {
                     .map(|exe| exe.with_file_name("ShellBridge"))
                     .filter(|path| path.is_file())
             });
-        Self { bridge_helper }
+        Self {
+            bridge_helper,
+            disk_info_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     /// 测试用：直接指定 Swift 桥接程序路径。
     pub fn with_bridge_helper(path: PathBuf) -> Self {
         Self {
             bridge_helper: Some(path),
+            disk_info_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -191,7 +198,7 @@ pub fn parse_diskutil_info(text: &str) -> DiskInfoFields {
     fields
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct DiskInfoFields {
     pub name: Option<String>,
     pub format: Option<String>,
@@ -203,17 +210,45 @@ pub struct DiskInfoFields {
     pub read_only: Option<bool>,
 }
 
+fn is_internal_system_mount(mount: &str) -> bool {
+    mount.starts_with("/System/Volumes/") || mount.contains("/AppTranslocation/")
+}
+
 impl DiskService for SystemManager {
     fn list_disks(&self) -> Result<Vec<DiskInfo>, AppError> {
         let df = run(Command::new("/bin/df").args(["-kP"]))?;
         let mut disks = Vec::new();
+        let mut active_keys: HashSet<(String, String)> = HashSet::new();
         for (device, mount, total, avail) in parse_df_k(&df) {
-            if device == "devfs" || device == "map" || device == "autofs" || total == 0 {
+            if device == "devfs"
+                || device == "map"
+                || device == "autofs"
+                || total == 0
+                || is_internal_system_mount(&mount)
+            {
                 continue;
             }
-            let info = run(Command::new("/usr/sbin/diskutil").arg("info").arg(&mount))
-                .map(|text| parse_diskutil_info(&text))
-                .unwrap_or_default();
+            let key = (device.clone(), mount.clone());
+            active_keys.insert(key.clone());
+            let cached = self
+                .disk_info_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned();
+            let info = match cached {
+                Some(info) => info,
+                None => {
+                    let fetched = run(Command::new("/usr/sbin/diskutil").arg("info").arg(&mount))
+                        .map(|text| parse_diskutil_info(&text))
+                        .unwrap_or_default();
+                    self.disk_info_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, fetched.clone());
+                    fetched
+                }
+            };
             let name = info.name.filter(|n| !n.is_empty()).unwrap_or_else(|| {
                 if mount == "/" {
                     "Macintosh HD".into()
@@ -248,6 +283,10 @@ impl DiskService for SystemManager {
                 used_percent,
             });
         }
+        self.disk_info_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| active_keys.contains(key));
         Ok(disks)
     }
 

@@ -420,7 +420,7 @@ impl DeliveryService for DeliveryManager {
             ));
         }
         {
-            let guard = self.server.lock().unwrap();
+            let guard = self.server.lock().unwrap_or_else(|e| e.into_inner());
             if guard.is_some() {
                 return Ok(self.status());
             }
@@ -469,7 +469,7 @@ impl DeliveryService for DeliveryManager {
                 }
             }
         });
-        *self.server.lock().unwrap() = Some(ServerHandle {
+        *self.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(ServerHandle {
             port,
             stop,
             thread: Some(thread),
@@ -491,7 +491,7 @@ impl DeliveryService for DeliveryManager {
             }
             self.incoming.cv.notify_all();
         }
-        let handle = self.server.lock().unwrap().take();
+        let handle = self.server.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut handle) = handle {
             handle.stop.store(true, Ordering::Relaxed);
             if let Some(thread) = handle.thread.take() {
@@ -833,7 +833,7 @@ impl DeliveryService for DeliveryManager {
     }
 
     fn menu_bar_running(&self) -> bool {
-        let mut guard = self.menu_bar.lock().unwrap();
+        let mut guard = self.menu_bar.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = guard.as_mut() {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 *guard = None;
@@ -857,12 +857,17 @@ impl DeliveryService for DeliveryManager {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|e| AppError::new(ErrorCode::Io, format!("无法启动菜单栏入口: {e}")))?;
-        *self.menu_bar.lock().unwrap() = Some(child);
+        *self.menu_bar.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         Ok(())
     }
 
     fn menu_bar_stop(&self) -> Result<(), AppError> {
-        if let Some(mut child) = self.menu_bar.lock().unwrap().take() {
+        if let Some(mut child) = self
+            .menu_bar
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1101,7 +1106,10 @@ impl Handler {
             ("POST", "/api/localsend/v2/cancel") => {
                 let params = parse_query(query);
                 if let Some(id) = params.get("sessionId") {
-                    self.sessions.lock().unwrap().remove(id);
+                    self.sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(id);
                 }
                 (200, "{}".into())
             }
@@ -1150,12 +1158,21 @@ impl Handler {
             incoming_files.push(entry.clone());
             files.insert(id, entry);
         }
-        if !self.sessions.lock().unwrap().is_empty() {
+        if !self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
             return (409, "{}".into());
         }
         let pending_id = random_hex(16);
         {
-            let mut guard = self.incoming.state.lock().unwrap();
+            let mut guard = self
+                .incoming
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if guard.is_some() {
                 return (409, "{}".into());
             }
@@ -1169,7 +1186,11 @@ impl Handler {
         }
         let deadline = Instant::now() + INCOMING_TIMEOUT;
         let decision = {
-            let mut guard = self.incoming.state.lock().unwrap();
+            let mut guard = self
+                .incoming
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             loop {
                 if let Some(pending) = guard.as_ref() {
                     if let Some(decision) = &pending.decision {
@@ -1185,7 +1206,11 @@ impl Handler {
             }
         };
         {
-            let mut guard = self.incoming.state.lock().unwrap();
+            let mut guard = self
+                .incoming
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if guard
                 .as_ref()
                 .is_some_and(|pending| pending.id == pending_id)
@@ -1215,14 +1240,17 @@ impl Handler {
             tokens.insert(id.clone(), token.clone());
             session_files.insert(id, IncomingFile { token, ..file });
         }
-        self.sessions.lock().unwrap().insert(
-            session_id.clone(),
-            IncomingSession {
-                peer_ip: req.peer_ip,
-                files: session_files,
-                directory: directory.clone(),
-            },
-        );
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                session_id.clone(),
+                IncomingSession {
+                    peer_ip: req.peer_ip,
+                    files: session_files,
+                    directory: directory.clone(),
+                },
+            );
         (
             200,
             serde_json::to_string(&PrepareResponse {
@@ -1239,7 +1267,7 @@ impl Handler {
         let file_id = params.get("fileId").cloned().unwrap_or_default();
         let token = params.get("token").cloned().unwrap_or_default();
         let directory = {
-            let mut sessions = self.sessions.lock().unwrap();
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let Some(session) = sessions.get_mut(&session_id) else {
                 return (409, "{}".into());
             };
@@ -1287,14 +1315,14 @@ impl Handler {
         body: &[u8],
     ) -> (u16, String) {
         let name = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let Some(file) = sessions.get(session_id).and_then(|s| s.files.get(file_id)) else {
                 return (409, "{}".into());
             };
             file.name.clone()
         };
         let target = match safe_join(directory, &name) {
-            Ok(path) => path,
+            Ok(path) => unique_upload_target(path),
             Err(_) => return (400, "{}".into()),
         };
         if let Some(parent) = target.parent() {
@@ -1319,6 +1347,28 @@ impl Handler {
         }
         (200, "{}".into())
     }
+}
+
+fn unique_upload_target(target: PathBuf) -> PathBuf {
+    if target.symlink_metadata().is_err() {
+        return target;
+    }
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "upload".into());
+    let ext = target
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for i in 1u32..10_000 {
+        let candidate = parent.join(format!("{stem} ({i}){ext}"));
+        if candidate.symlink_metadata().is_err() {
+            return candidate;
+        }
+    }
+    target
 }
 
 // ---------- TLS / HTTP 基础设施 ----------
@@ -1425,7 +1475,7 @@ impl ServerCertVerifier for CaptureVerifier {
                 return Err(TlsError::General("certificate fingerprint mismatch".into()));
             }
         }
-        *self.captured.lock().unwrap() = Some(fp);
+        *self.captured.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp);
         Ok(ServerCertVerified::assertion())
     }
 
@@ -1905,4 +1955,26 @@ fn hostname() -> String {
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Mac".into())
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::unique_upload_target;
+
+    #[test]
+    fn unique_upload_target_avoids_overwriting_existing_file() {
+        let dir =
+            std::env::temp_dir().join(format!("finder-rust-upload-uniq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("photo.png");
+        std::fs::write(&existing, b"old").unwrap();
+
+        let next = unique_upload_target(existing.clone());
+        assert_ne!(next, existing);
+        assert_eq!(next, dir.join("photo (1).png"));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"old");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

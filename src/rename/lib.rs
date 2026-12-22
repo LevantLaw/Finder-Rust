@@ -69,6 +69,14 @@ impl BatchRenameService for RenameManager {
             }
         }
         for (_index, temp, target, item) in staged {
+            if target.symlink_metadata().is_ok() {
+                let _ = fs::rename(&temp, &item.original_path);
+                report.failures.push(OpFailure {
+                    path: item.original_path.clone(),
+                    message: format!("目标已存在: {}", item.new_path),
+                });
+                continue;
+            }
             match fs::rename(&temp, &target) {
                 Ok(()) => {
                     report.completed.push(item.original_path.clone());
@@ -110,16 +118,45 @@ impl BatchRenameService for RenameManager {
             *at = None;
         }
         let mut report = OpReport::default();
-        for pair in pairs.into_iter().rev() {
-            match fs::rename(&pair.target, &pair.source) {
-                Ok(()) => {
-                    report.completed.push(pair.target.clone());
-                    report.pairs.push(pair);
-                }
+        // 两阶段撤销：先全部移到临时名，再还原到原路径，避免 A↔B 互换撤销时互相覆盖。
+        let mut staged: Vec<(PathBuf, OpPair)> = Vec::new();
+        for (index, pair) in pairs.into_iter().rev().enumerate() {
+            let current = PathBuf::from(&pair.target);
+            let parent = current.parent().unwrap_or_else(|| Path::new("."));
+            let temp = parent.join(format!(
+                ".finder-rust-undo-{}-{index}.tmp",
+                std::process::id()
+            ));
+            match fs::rename(&current, &temp) {
+                Ok(()) => staged.push((temp, pair)),
                 Err(err) => report.failures.push(OpFailure {
                     path: pair.target.clone(),
                     message: err.to_string(),
                 }),
+            }
+        }
+        for (temp, pair) in staged {
+            let original = PathBuf::from(&pair.source);
+            if original.symlink_metadata().is_ok() {
+                let _ = fs::rename(&temp, &pair.target);
+                report.failures.push(OpFailure {
+                    path: pair.target.clone(),
+                    message: format!("原路径已存在: {}", pair.source),
+                });
+                continue;
+            }
+            match fs::rename(&temp, &original) {
+                Ok(()) => {
+                    report.completed.push(pair.target.clone());
+                    report.pairs.push(pair);
+                }
+                Err(err) => {
+                    let _ = fs::rename(&temp, &pair.target);
+                    report.failures.push(OpFailure {
+                        path: pair.target.clone(),
+                        message: err.to_string(),
+                    });
+                }
             }
         }
         Ok(report)
