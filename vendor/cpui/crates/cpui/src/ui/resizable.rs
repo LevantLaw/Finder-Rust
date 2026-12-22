@@ -43,6 +43,7 @@ pub struct Resizable<'u, 'a> {
     max: f32,
     min_rest: Option<f32>,
     sized_second: bool,
+    borderless: bool,
 }
 
 /// A [`Resizable`] whose first pane is declared.
@@ -102,11 +103,17 @@ impl<'a> Ui<'a> {
             max: f32::INFINITY,
             min_rest: None,
             sized_second: false,
+            borderless: false,
         }
     }
 }
 
 impl<'u, 'a> Resizable<'u, 'a> {
+    /// Hides the visible divider line while keeping the drag handle interactive.
+    pub fn borderless(mut self) -> Self {
+        self.borderless = true;
+        self
+    }
     /// Stacks the panes, first on top. `size` is then a height.
     ///
     /// # Examples
@@ -224,6 +231,7 @@ impl<'u, 'a> Resizable<'u, 'a> {
             max,
             min_rest,
             sized_second,
+            borderless,
         } = self;
         let id = ui.next_id(Kind::Container);
         let handle = id.with("handle");
@@ -315,10 +323,12 @@ impl<'u, 'a> Resizable<'u, 'a> {
         };
         let bar_node = ui.open(bar, Content::Box);
         ui.interactive(handle, bar_node);
-        let line = Style::default().fill().rounded(theme.radius_sm);
-        let line = line.bg(theme.border.mix(theme.accent, glow)).focus_ring(&theme, ring);
-        ui.open(line, Content::Box);
-        ui.ctx.tree.close();
+        if !borderless {
+            let line = Style::default().fill().rounded(theme.radius_sm);
+            let line = line.bg(theme.border.mix(theme.accent, glow)).focus_ring(&theme, ring);
+            ui.open(line, Content::Box);
+            ui.ctx.tree.close();
+        }
         ui.ctx.tree.close();
         let access = ui.describe(handle, bar_node, accesskit::Role::Splitter);
         let top = if limit.is_finite() { limit } else { shown };

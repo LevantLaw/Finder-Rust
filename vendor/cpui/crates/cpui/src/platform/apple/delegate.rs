@@ -2,6 +2,7 @@
 //! first, as closing a window does, and opening the running application again tells it.
 
 use std::ffi::{CStr, CString};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use objc2::encode::Encode;
@@ -10,11 +11,14 @@ use objc2::runtime::{AnyObject, Bool, Imp, Sel};
 use objc2::{class, msg_send, sel};
 
 type Callback = OnceLock<Box<dyn Fn() + Send + Sync>>;
+type OpenPathsCallback = OnceLock<Box<dyn Fn(Vec<PathBuf>) + Send + Sync>>;
 
 /// Called instead of terminating.
 static QUIT: Callback = OnceLock::new();
 /// Called when the application is opened again, such as from the Dock.
 static REOPEN: Callback = OnceLock::new();
+/// Called when macOS asks the application to open files or folders.
+static OPEN_PATHS: OpenPathsCallback = OnceLock::new();
 /// Called when the screens or their work areas change.
 static SCREENS: Callback = OnceLock::new();
 
@@ -41,12 +45,16 @@ const SESSION_END: [u32; 7] = [
 
 type ShouldTerminate = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
 type ShouldReopen = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, Bool) -> Bool;
+type OpenMany = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject);
+type OpenOne = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> Bool;
 type Notified = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 
-/// Adds `applicationShouldTerminate:` and `applicationShouldHandleReopen:hasVisibleWindows:` to
-/// the application delegate, so that the Quit menu item, Command + Q and the Dock call `quit`
-/// instead of terminating, and opening the running application again, such as from the Dock,
-/// calls `reopen`.
+/// `NSApplicationDelegateReplySuccess`.
+const DELEGATE_REPLY_SUCCESS: usize = 0;
+
+/// Adds `applicationShouldTerminate:`, `applicationShouldHandleReopen:hasVisibleWindows:`,
+/// `application:openURLs:`, `application:openFiles:`, and `application:openFile:` to the
+/// application delegate.
 ///
 /// The reply to a quit cannot wait for the application: while it waits, the system runs a run
 /// loop mode in which winit dispatches no events. So the quit is cancelled and `quit` decides
@@ -56,20 +64,35 @@ type Notified = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 pub(crate) fn handle_app_events(
     quit: impl Fn() + Send + Sync + 'static,
     reopen: impl Fn() + Send + Sync + 'static,
+    open_paths: impl Fn(Vec<PathBuf>) + Send + Sync + 'static,
 ) {
-    if QUIT.set(Box::new(quit)).is_err() || REOPEN.set(Box::new(reopen)).is_err() {
+    if QUIT.set(Box::new(quit)).is_err()
+        || REOPEN.set(Box::new(reopen)).is_err()
+        || OPEN_PATHS.set(Box::new(open_paths)).is_err()
+    {
         return;
     }
     let reopen_types = CString::new(format!("{}@:@{}", Bool::ENCODING, Bool::ENCODING));
+    let open_one_types = CString::new(format!("{}@:@@", Bool::ENCODING));
     // SAFETY: on the main thread. The signatures and their encodings (the return type, self,
-    // _cmd, then the arguments) match the delegate methods, and `ShouldTerminate` and
-    // `ShouldReopen`, like `Imp`, are `extern "C-unwind"` function pointers.
+    // _cmd, then the arguments) match the delegate methods, and every function pointer uses
+    // `extern "C-unwind"` like `Imp`.
     unsafe {
         let terminate = std::mem::transmute::<ShouldTerminate, Imp>(should_terminate);
         add_to_delegate(sel!(applicationShouldTerminate:), terminate, c"Q@:@");
         let reopen = std::mem::transmute::<ShouldReopen, Imp>(should_reopen);
         let selector = sel!(applicationShouldHandleReopen:hasVisibleWindows:);
         add_to_delegate(selector, reopen, &reopen_types.expect("no interior nul"));
+        let open_urls = std::mem::transmute::<OpenMany, Imp>(open_urls);
+        add_to_delegate(sel!(application:openURLs:), open_urls, c"v@:@@");
+        let open_files = std::mem::transmute::<OpenMany, Imp>(open_files);
+        add_to_delegate(sel!(application:openFiles:), open_files, c"v@:@@");
+        let open_file = std::mem::transmute::<OpenOne, Imp>(open_file);
+        add_to_delegate(
+            sel!(application:openFile:),
+            open_file,
+            &open_one_types.expect("no interior nul"),
+        );
     }
 }
 
@@ -122,6 +145,92 @@ extern "C-unwind" fn screens_changed(_: *mut AnyObject, _: Sel, _: *mut AnyObjec
 extern "C-unwind" fn should_reopen(_: *mut AnyObject, _: Sel, _: *mut AnyObject, _: Bool) -> Bool {
     if let Some(reopen) = REOPEN.get() {
         reopen();
+    }
+    Bool::YES
+}
+
+unsafe fn nsstring_to_path(string: *mut AnyObject) -> Option<PathBuf> {
+    if string.is_null() {
+        return None;
+    }
+    let utf8: *const std::ffi::c_char = unsafe { msg_send![string, UTF8String] };
+    if utf8.is_null() {
+        return None;
+    }
+    let text = unsafe { CStr::from_ptr(utf8) }.to_str().ok()?;
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+extern "C-unwind" fn open_urls(_: *mut AnyObject, _: Sel, _: *mut AnyObject, urls: *mut AnyObject) {
+    if urls.is_null() {
+        return;
+    }
+    let mut paths = Vec::new();
+    // SAFETY: AppKit passes an `NSArray<NSURL *>` on the main thread.
+    unsafe {
+        let count: usize = msg_send![urls, count];
+        for i in 0..count {
+            let url: *mut AnyObject = msg_send![urls, objectAtIndex: i];
+            if url.is_null() {
+                continue;
+            }
+            let is_file: Bool = msg_send![url, isFileURL];
+            if is_file.as_bool() {
+                let path: *mut AnyObject = msg_send![url, path];
+                if let Some(path) = nsstring_to_path(path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    if !paths.is_empty() {
+        if let Some(cb) = OPEN_PATHS.get() {
+            cb(paths);
+        }
+    }
+}
+
+extern "C-unwind" fn open_files(
+    _: *mut AnyObject,
+    _: Sel,
+    app: *mut AnyObject,
+    files: *mut AnyObject,
+) {
+    let mut paths = Vec::new();
+    if !files.is_null() {
+        // SAFETY: AppKit passes an `NSArray<NSString *>` on the main thread.
+        unsafe {
+            let count: usize = msg_send![files, count];
+            for i in 0..count {
+                let file: *mut AnyObject = msg_send![files, objectAtIndex: i];
+                if let Some(path) = nsstring_to_path(file) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    if !paths.is_empty() {
+        if let Some(cb) = OPEN_PATHS.get() {
+            cb(paths);
+        }
+    }
+    if !app.is_null() {
+        unsafe {
+            let _: () = msg_send![app, replyToOpenOrPrint: DELEGATE_REPLY_SUCCESS];
+        }
+    }
+}
+
+extern "C-unwind" fn open_file(
+    _: *mut AnyObject,
+    _: Sel,
+    _: *mut AnyObject,
+    file: *mut AnyObject,
+) -> Bool {
+    if let Some(path) = unsafe { nsstring_to_path(file) } {
+        if let Some(cb) = OPEN_PATHS.get() {
+            cb(vec![path]);
+        }
     }
     Bool::YES
 }

@@ -33,6 +33,8 @@ pub(super) enum Event {
     Quit,
     /// The user opened the application again while it runs (macOS).
     Reopen,
+    /// The operating system asked the application to open files or folders (macOS).
+    OpenPaths(Vec<PathBuf>),
     /// Screens were connected, removed or rearranged, or their work areas changed.
     Screens,
     /// Android's UI thread handed over input, such as a press of back: draw the windows.
@@ -180,7 +182,7 @@ impl<A: App> Runner<A> {
     }
 
     /// Runs `App::update`, then carries out what it asked for.
-    fn update(&mut self, event_loop: &ActiveEventLoop, reopened: bool) {
+    fn update(&mut self, event_loop: &ActiveEventLoop, reopened: bool, opened_paths: &[PathBuf]) {
         self.hidden.clear();
         let hidden = self.views.iter().filter(|v| !v.visible).map(|v| v.key);
         self.hidden.extend(hidden);
@@ -199,6 +201,7 @@ impl<A: App> Runner<A> {
             &minimized,
             &self.waker,
             reopened,
+            opened_paths,
             &mut requests,
         );
         let open = self.views.len();
@@ -209,7 +212,7 @@ impl<A: App> Runner<A> {
         // Again after it closed windows, as after one closes from its own frame: by default this
         // is where the application quits once none is open. Only while fewer are, so it ends.
         if self.views.len() < open {
-            self.update(event_loop, false);
+            self.update(event_loop, false, &[]);
         }
     }
 
@@ -543,7 +546,7 @@ impl<A: App> Runner<A> {
             quit: output.quit,
         };
         if self.apply(event_loop, requests) {
-            self.update(event_loop, false);
+            self.update(event_loop, false, &[]);
         }
         // A first frame that resized the window shows it with the next, drawn at that size.
         if platform::DRAW_ON_CREATE
@@ -678,12 +681,16 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         let trace = self.shared.trace;
         match event {
             Event::Wake => {
-                self.update(event_loop, false);
+                self.update(event_loop, false, &[]);
                 self.redraw_all();
             }
             #[cfg(target_os = "android")]
             Event::Redraw => self.redraw_all(),
-            Event::Reopen => self.update(event_loop, true),
+            Event::Reopen => self.update(event_loop, true, &[]),
+            Event::OpenPaths(paths) => {
+                self.update(event_loop, false, &paths);
+                self.redraw_all();
+            }
             Event::Settings => {
                 self.views.iter_mut().for_each(View::system_appearance_changed);
                 self.desktop_text_changed();
@@ -733,13 +740,20 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         platform::watch_appearance(move || {
             let _ = proxy.send_event(Event::Settings);
         });
-        let (quit, reopen) = (self.shared.proxy.clone(), self.shared.proxy.clone());
+        let (quit, reopen, open_paths) = (
+            self.shared.proxy.clone(),
+            self.shared.proxy.clone(),
+            self.shared.proxy.clone(),
+        );
         platform::handle_app_events(
             move || {
                 let _ = quit.send_event(Event::Quit);
             },
             move || {
                 let _ = reopen.send_event(Event::Reopen);
+            },
+            move |paths| {
+                let _ = open_paths.send_event(Event::OpenPaths(paths));
             },
         );
         for index in 0..self.views.len() {
@@ -757,7 +771,7 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         }
         // Resumed again after a suspension on mobile: not a start.
         if !std::mem::replace(&mut self.started, true) {
-            self.update(event_loop, false);
+            self.update(event_loop, false, &[]);
         }
     }
 
@@ -790,7 +804,7 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
             WindowEvent::CloseRequested => {
                 // Then `App::update`, which by default exits if no window is left.
                 if self.close_if_agreed(index) {
-                    self.update(event_loop, false);
+                    self.update(event_loop, false, &[]);
                 }
             }
             WindowEvent::RedrawRequested => self.redraw_frame(event_loop, index, false),

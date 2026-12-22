@@ -26,6 +26,7 @@ pub fn update(f: impl FnOnce(&mut AppControl<'_>)) {
         &|_| false,
         &waker,
         false,
+        &[],
         &mut requests,
     ));
 }

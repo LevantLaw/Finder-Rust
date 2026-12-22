@@ -159,6 +159,7 @@ pub struct AppControl<'a> {
     minimized: &'a (dyn Fn(Window) -> bool + Sync),
     waker: &'a Waker,
     reopened: bool,
+    opened_paths: &'a [std::path::PathBuf],
     requests: &'a mut Requests,
 }
 
@@ -190,6 +191,7 @@ impl<'a> AppControl<'a> {
         minimized: &'a (dyn Fn(Window) -> bool + Sync),
         waker: &'a Waker,
         reopened: bool,
+        opened_paths: &'a [std::path::PathBuf],
         requests: &'a mut Requests,
     ) -> AppControl<'a> {
         AppControl {
@@ -198,6 +200,7 @@ impl<'a> AppControl<'a> {
             minimized,
             waker,
             reopened,
+            opened_paths,
             requests,
         }
     }
@@ -294,6 +297,11 @@ impl<'a> AppControl<'a> {
     /// ```
     pub fn reopened(&self) -> bool {
         self.reopened
+    }
+
+    /// Returns file or folder paths the operating system asked the application to open (macOS).
+    pub fn opened_paths(&self) -> &[std::path::PathBuf] {
+        self.opened_paths
     }
 
     /// Opens `window` after `update` returns, or raises it if open, showing it if hidden, as
@@ -1512,6 +1520,7 @@ mod tests {
                 &|_| false,
                 &waker,
                 false,
+                &[],
                 &mut requests,
             ));
             requests.quit
