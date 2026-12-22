@@ -1062,9 +1062,9 @@ fn entries_carry_distinct_type_icons_for_views() {
     assert_eq!(key_of("sheet.xlsx"), "sheet");
 
     // 每个类型对应的 SVG 资产互不相同，且文件夹图标不再是单色描边。
-    let image_svg = finder_desktop::icons::icon_svg("ft-image").unwrap();
-    let pdf_svg = finder_desktop::icons::icon_svg("ft-pdf").unwrap();
-    let generic_svg = finder_desktop::icons::icon_svg("ft-generic").unwrap();
+    let image_svg = finder_desktop::icons::icon_svg("image").unwrap();
+    let pdf_svg = finder_desktop::icons::icon_svg("pdf").unwrap();
+    let generic_svg = finder_desktop::icons::icon_svg("generic").unwrap();
     assert_ne!(image_svg, pdf_svg);
     assert_ne!(image_svg, generic_svg);
     assert_ne!(pdf_svg, generic_svg);

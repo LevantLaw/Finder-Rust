@@ -1,40 +1,8 @@
 # Third-Party Notices
 
-## Microsoft Fluent Emoji
+## 文件类型与文件夹图标
 
-The Word, Excel, and PowerPoint file-type icons in `apps/src/components/icon/Icon.tsx` are derived from the Flat SVG artwork in [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji):
-
-- `assets/Blue book/Flat/blue_book_flat.svg` (Word)
-- `assets/Green book/Flat/green_book_flat.svg` (Excel)
-- `assets/Orange book/Flat/orange_book_flat.svg` (PowerPoint)
-
-Copyright (c) Microsoft Corporation.
-
-Licensed under the MIT License:
-
-```text
-MIT License
-
-Copyright (c) Microsoft Corporation.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+`app/assets/icons/` 下的 `ft-*.svg` 与 `folder*.svg` 是本项目按 Arke 的扁平分层思路自行绘制的原创图形，不包含 Microsoft Fluent、Arke 或其他第三方图标素材，随本项目以 MIT 协议发布。
 
 ## Lucide
 

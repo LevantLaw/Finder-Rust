@@ -147,4 +147,4 @@ cargo run -p finder-desktop
 
 ## 许可证与第三方声明
 
-本项目采用 MIT 协议，详见 [LICENSE](LICENSE)。Word、Excel、PPT 图标使用 Microsoft Fluent Icons，相关归属声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目采用 MIT 协议，详见 [LICENSE](LICENSE)。文件类型与文件夹图标为本项目自行绘制，第三方素材的归属声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

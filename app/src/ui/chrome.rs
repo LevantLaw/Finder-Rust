@@ -586,7 +586,7 @@ impl FinderApp {
                         .to_string_lossy()
                         .into_owned(),
                     tr0("sidebar.pictures"),
-                    "image",
+                    "picture",
                     false,
                 ),
                 "music" => (
@@ -901,8 +901,7 @@ impl FinderApp {
                                 let mut open = initial;
                                 sidebar_section(ui, tr0("sidebar.mounts"), &mut open, |ui| {
                                     for disk in &disk_images {
-                                        let icon =
-                                            glyph_for(ui, "disk-image", theme.font_size + 3.0);
+                                        let icon = glyph_for(ui, "disc", theme.font_size + 3.0);
                                         let eject_icon = glyph_for_color(
                                             ui,
                                             "eject",
@@ -931,8 +930,7 @@ impl FinderApp {
                                         }
                                     }
                                     for mount in &container_mounts {
-                                        let icon =
-                                            glyph_for(ui, "disk-image", theme.font_size + 3.0);
+                                        let icon = glyph_for(ui, "disc", theme.font_size + 3.0);
                                         let eject_icon = glyph_for_color(
                                             ui,
                                             "eject",

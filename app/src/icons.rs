@@ -145,10 +145,9 @@ pub fn glyph_source(name: &str, color: Color, logical_size: f32, scale: f32) -> 
     icon_source_or(name, "file", color, logical_size, scale)
 }
 
-/// 按文件类型 key 加载 `ft-<key>.svg`；未知类型回退到 `ft-generic`。
+/// 按文件类型 key 直接加载同名 SVG（`<key>.svg`，与通用字形共用一个命名空间）；未知类型回退到 `generic`。
 pub fn file_type_source(key: &str, color: Color, logical_size: f32, scale: f32) -> IconSource {
-    let asset = format!("ft-{key}");
-    icon_source_or(&asset, "ft-generic", color, logical_size, scale)
+    icon_source_or(key, "generic", color, logical_size, scale)
 }
 
 /// 把任意 `IconDescriptor` 映射成 SVG 位图图标。
@@ -168,12 +167,12 @@ pub fn icon_for_descriptor_source(
             icon_source_or("folder", "file", color, logical_size, scale)
         }
         // `.app` 的真实图标由系统原生图标（AppIcon 位图）提供；加载完成前或取不到时
-        // 用通用文件卡片占位，不再借用 `ft-executable`（那是带播放三角的“可执行文件”卡片，容易被看成视频）。
+        // 用通用文件卡片占位。
         IconDescriptor::AppIcon { .. } => {
-            icon_source_or("ft-generic", "file", color, logical_size, scale)
+            icon_source_or("generic", "file", color, logical_size, scale)
         }
         IconDescriptor::Thumbnail { .. } => {
-            icon_source_or("image", "file", color, logical_size, scale)
+            icon_source_or("picture", "file", color, logical_size, scale)
         }
     }
 }
@@ -263,7 +262,6 @@ mod tests {
             "grid",
             "hard-drive",
             "home",
-            "image",
             "info",
             "layout-dashboard",
             "list",
@@ -272,6 +270,8 @@ mod tests {
             "music",
             "network",
             "open",
+            "picture",
+            "disc",
             "panel-left-close",
             "panel-right",
             "panel-left-open",
@@ -292,7 +292,6 @@ mod tests {
             "trash",
             "up",
             "app-window",
-            "disk-image",
             "dropbox",
             "eject",
             "google-drive",
@@ -335,10 +334,10 @@ mod tests {
             "executable",
             "generic",
         ] {
-            let svg = icon_svg(&format!("ft-{key}")).unwrap_or_else(|| panic!("ft-{key}"));
-            assert!(svg.contains("viewBox=\"0 0 24 24\""), "ft-{key}");
-            // 类型卡片只保留主色底与图形，不再带右下角的后缀胶囊（8×5、rx=2.5 的圆角矩形）。
-            assert!(!svg.contains("rx=\"2.5\""), "ft-{key} 不应再带胶囊角标");
+            let svg = icon_svg(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(svg.contains("viewBox=\"0 0 24 24\""), "{key}");
+            // 文件类型图标不再带卡底或右下角后缀胶囊（8×5、rx=2.5 的圆角矩形）。
+            assert!(!svg.contains("rx=\"2.5\""), "{key} 不应再带胶囊角标");
         }
         for name in [
             "settings-general",
