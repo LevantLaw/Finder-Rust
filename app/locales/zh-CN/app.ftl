@@ -2094,6 +2094,7 @@ p2-migration-run = 迁移数据
 p2-migration-rolledBackNotice = 已回退到迁移前的设置。
 p2-migration-rollback = 回退迁移
 p2-about-version = 版本
+p2-about-repo = 仓库地址
 p2-about-settingsDb = 设置数据库
 p2-about-searchDb = 搜索数据库
 p2-about-tagsDb = 标签数据库

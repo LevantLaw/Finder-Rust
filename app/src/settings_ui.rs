@@ -23,10 +23,12 @@ pub const ALERT_DIALOG_KEY: &str = "settings-alert";
 /// 快捷键冲突确认框的 CPUI 键。
 pub const CONFLICT_DIALOG_KEY: &str = "shortcut-conflict";
 
-/// 设置面板宽度：原版设置窗口约 1080 宽，右侧面板取 880，内容区留出约 620。
-const SHEET_WIDTH: f32 = 880.0;
-/// 左侧导航栏宽度（原版 216）。
-const NAV_WIDTH: f32 = 200.0;
+/// 设置面板宽度：左侧导航 + 紧凑主体内容区。
+const SHEET_WIDTH: f32 = 720.0;
+/// 左侧导航栏宽度。
+const NAV_WIDTH: f32 = 180.0;
+/// 主体内容区最大宽度，避免宽屏下拉得过于松散。
+const CONTENT_MAX_WIDTH: f32 = 500.0;
 /// 表单行右侧控件的常用宽度（原版下拉 148–220）。
 const CONTROL_WIDTH: f32 = 180.0;
 
@@ -37,7 +39,7 @@ fn section_title(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
 
 /// 一个分区：标题在上，控件组卡片在下。
 fn section(ui: &mut Ui<'_>, title: impl std::fmt::Display, children: impl FnOnce(&mut Ui<'_>)) {
-    ui.column().w_fill().gap(8).children(|ui| {
+    ui.column().w_fill().gap(6).children(|ui| {
         section_title(ui, title);
         children(ui);
     });
@@ -65,9 +67,9 @@ fn row(
     ui.row()
         .w_fill()
         .items_center()
-        .gap(16)
-        .px(16)
-        .py(12)
+        .gap(12)
+        .px(12)
+        .py(8)
         .children(|ui| {
             ui.column().w_fill().gap(2).children(|ui| {
                 ui.text(label);
@@ -116,7 +118,7 @@ pub fn render(
         .size(SHEET_WIDTH)
         .children(|ui| {
             let theme = ui.theme();
-            ui.row().w_fill().h_fill().gap(20).children(|ui| {
+            ui.row().w_fill().h_fill().gap(16).children(|ui| {
                 let mut selected = state.page;
                 // 与侧栏一致：选中/悬停底色用强调色与背景混合，卡片底色淡化，选中项才看得出来。
                 let mut nav_theme = theme;
@@ -156,21 +158,26 @@ pub fn render(
                         .is_some_and(|data| data.page() == state.page);
                     if matching {
                         ui.scroll().fill().w_fill().children(|ui| {
-                            ui.column().w_fill().gap(20).pb(8).children(|ui| {
-                                if let Some(data) = state.data.take() {
-                                    let data = render_page(
-                                        ui,
-                                        state,
-                                        data,
-                                        focus_pending,
-                                        migration,
-                                        sandbox,
-                                        sandbox_actions,
-                                        &mut actions,
-                                    );
-                                    state.data = Some(data);
-                                }
-                            });
+                            ui.column()
+                                .w_fill()
+                                .max_w(CONTENT_MAX_WIDTH)
+                                .gap(12)
+                                .pb(8)
+                                .children(|ui| {
+                                    if let Some(data) = state.data.take() {
+                                        let data = render_page(
+                                            ui,
+                                            state,
+                                            data,
+                                            focus_pending,
+                                            migration,
+                                            sandbox,
+                                            sandbox_actions,
+                                            &mut actions,
+                                        );
+                                        state.data = Some(data);
+                                    }
+                                });
                         });
                     } else if state.loading || state.data.is_some() {
                         ui.row().gap(8).items_center().children(|ui| {
@@ -816,13 +823,13 @@ fn render_sidebar(
                     if ui.button(tr0("settings.choose_folder")).clicked() {
                         actions.push(SettingsAction::AddGroupPath(id.clone()));
                     }
-                    if ui.button(tr0("sidebar.groups.delete")).ghost().clicked() {
+                    if ui.button(tr0("sidebar.groups.delete")).danger().clicked() {
                         actions.push(SettingsAction::DeleteGroup(id.clone()));
                     }
                 });
                 for path in &group.paths {
                     row(ui, path.as_str(), None, |ui| {
-                        if ui.button(tr0("settings.remove")).ghost().clicked() {
+                        if ui.button(tr0("settings.remove")).danger().clicked() {
                             actions.push(SettingsAction::RemoveGroupPath {
                                 id: id.clone(),
                                 path: path.clone(),
@@ -906,7 +913,7 @@ fn render_files(
                     {
                         actions.push(SettingsAction::OpenWithAppTopLevel { id: app.id, on });
                     }
-                    if ui.button(tr0("settings.remove")).ghost().clicked() {
+                    if ui.button(tr0("settings.remove")).danger().clicked() {
                         actions.push(SettingsAction::OpenWithAppRemove(app.id));
                     }
                 });
@@ -984,7 +991,7 @@ fn render_search(
             for folder in &d.custom_folders {
                 ui.separator();
                 row(ui, folder.as_str(), None, |ui| {
-                    if ui.button(tr0("ui.239")).ghost().clicked() {
+                    if ui.button(tr0("ui.239")).danger().clicked() {
                         actions.push(SettingsAction::RemoveSearchFolder(folder.clone()));
                     }
                 });
@@ -1001,7 +1008,12 @@ fn render_search(
                     .truncate();
             }
             ui.spacer();
-            if ui.button(tr0("search.index")).disabled(d.busy).clicked() {
+            if ui
+                .button(tr0("search.index"))
+                .primary()
+                .disabled(d.busy)
+                .clicked()
+            {
                 actions.push(SettingsAction::BuildIndex);
             }
             if ui.button(tr0("ui.068")).danger().disabled(d.busy).clicked() {
@@ -1288,7 +1300,7 @@ fn render_integrations(
                 {
                     actions.push(SettingsAction::LocalSendAliasChanged(d.alias.clone()));
                 }
-                if ui.button(tr0("p2.localsend.saveAlias")).clicked() {
+                if ui.button(tr0("p2.localsend.saveAlias")).primary().clicked() {
                     actions.push(SettingsAction::LocalSendAliasCommit);
                 }
             });
@@ -1469,90 +1481,60 @@ fn render_shortcuts(
 
 // ---------- 关于页 ----------
 
+const REPO_URL: &str = "https://github.com/LevantLaw/Finder-Rust";
+
 fn render_about(
     ui: &mut Ui<'_>,
     d: &mut crate::state::AboutData,
     migration: &mut MigrationState,
     actions: &mut Vec<SettingsAction>,
 ) {
-    section(
-        ui,
-        tr(
-            "settings.version",
-            std::slice::from_ref(&d.info.app_version),
-        ),
-        |ui| {
-            group(ui, |ui| {
-                let mut first = true;
-                for (label_key, value) in [
-                    ("p2.about.settingsDb", d.info.db_path.as_str()),
-                    ("p2.about.searchDb", d.info.search_db_path.as_str()),
-                    ("p2.about.tagsDb", d.info.tags_db_path.as_str()),
-                ] {
-                    if !first {
-                        ui.separator();
-                    }
-                    first = false;
-                    row(ui, tr0(label_key), None, |ui| {
-                        ui.text(value).text_sm().mono().truncate().selectable();
-                    });
-                }
-            });
-        },
-    );
-
-    ui.separator();
-    let mut migration_actions: Vec<MigrationAction> = Vec::new();
-    crate::migration_ui::render(ui, migration, &mut migration_actions);
-    for action in migration_actions {
-        actions.push(SettingsAction::Migration(action));
-    }
-
-    section(ui, tr0("settings.feedback.title"), |ui| {
-        note(ui, &tr0("settings.feedback.subtitle"));
-        let mut redact = d.redact;
-        let mut logs = d.include_logs;
-        let mut report = d.report.clone();
-        group(ui, |ui| {
-            row(ui, tr0("settings.feedback.redact_names"), None, |ui| {
-                if row_switch(ui, &mut redact, &tr0("settings.feedback.redact_names")) {
-                    actions.push(SettingsAction::ReportRedactToggle(redact));
-                }
-            });
-            ui.separator();
-            row(ui, tr0("settings.feedback.include_logs"), None, |ui| {
-                if row_switch(ui, &mut logs, &tr0("settings.feedback.include_logs")) {
-                    actions.push(SettingsAction::ReportIncludeLogsToggle(logs));
-                }
-            });
-            ui.separator();
-            ui.column().w_fill().gap(8).px(16).py(12).children(|ui| {
-                ui.textarea(&mut report).mono().read_only();
-                ui.row().gap(6).children(|ui| {
-                    if ui.button(tr0("settings.feedback.refresh")).clicked() {
-                        actions.push(SettingsAction::RefreshReport);
-                    }
-                    if ui.button(tr0("settings.feedback.copy")).clicked() {
-                        actions.push(SettingsAction::CopyReport);
-                    }
-                    if ui.button(tr0("settings.feedback.github_submit")).clicked() {
-                        actions.push(SettingsAction::OpenGithub);
-                    }
-                });
-                if let Some(notice) = &d.notice {
-                    note(ui, notice);
-                }
-            });
+    group(ui, |ui| {
+        row(ui, tr0("p2.about.version"), None, |ui| {
+            ui.text(&d.info.app_version).text_sm().mono().selectable();
         });
-        ui.row().w_fill().gap(6).children(|ui| {
-            if ui.button(tr0("settings.feedback.github")).ghost().clicked() {
-                actions.push(SettingsAction::OpenFeedback);
-            }
-            if ui.button(tr0("settings.review")).ghost().clicked() {
+        ui.separator();
+        row(ui, tr0("p2.about.repo"), None, |ui| {
+            if ui.button(REPO_URL).ghost().small().clicked() {
                 actions.push(SettingsAction::OpenGithub);
             }
         });
     });
+
+    group(ui, |ui| {
+        let mut first = true;
+        for (label_key, value) in [
+            ("p2.about.settingsDb", d.info.db_path.as_str()),
+            ("p2.about.searchDb", d.info.search_db_path.as_str()),
+            ("p2.about.tagsDb", d.info.tags_db_path.as_str()),
+        ] {
+            if !first {
+                ui.separator();
+            }
+            first = false;
+            row(ui, tr0(label_key), None, |ui| {
+                ui.text(value).text_sm().mono().truncate().selectable();
+            });
+        }
+    });
+
+    let has_migration = migration.error.is_some()
+        || migration.notice.is_some()
+        || migration.busy
+        || migration.status.as_ref().is_some_and(|s| {
+            s.needs_migration
+                || s.migrated
+                || s.rolled_back
+                || !s.migrated_keys.is_empty()
+                || s.backup_path.is_some()
+        });
+    if has_migration {
+        let mut migration_actions: Vec<MigrationAction> = Vec::new();
+        crate::migration_ui::render(ui, migration, &mut migration_actions);
+        for action in migration_actions {
+            actions.push(SettingsAction::Migration(action));
+        }
+    }
 }
 
 /// 快捷键定义表里可编辑项的默认绑定（测试与占位用）。

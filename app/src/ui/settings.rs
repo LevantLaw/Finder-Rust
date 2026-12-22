@@ -1010,28 +1010,9 @@ impl FinderApp {
                     Ok(())
                 });
             }
-            A::ReportRedactToggle(on) => {
-                self.settings.report_redact = on;
-                self.refresh_report();
-            }
-            A::ReportIncludeLogsToggle(on) => {
-                self.settings.report_include_logs = on;
-                self.refresh_report();
-            }
-            A::RefreshReport => self.refresh_report(),
-            A::CopyReport => {
-                let report = self.settings.report.clone();
-                self.pending_copy_text = Some(report);
-                self.settings.notice = Some(tr0("settings.feedback.copied"));
-            }
             A::OpenGithub => {
                 self.handle_system_action(SystemAction::OpenUrl(
                     "https://github.com/LevantLaw/Finder-Rust".to_owned(),
-                ));
-            }
-            A::OpenFeedback => {
-                self.handle_system_action(SystemAction::OpenUrl(
-                    "https://github.com/LevantLaw/Finder-Rust/issues/new".to_owned(),
                 ));
             }
             A::Migration(action) => crate::migration_ui::handle_migration_action(self, action),
@@ -1091,15 +1072,6 @@ impl FinderApp {
 }
 
 impl FinderApp {
-    pub(super) fn refresh_report(&mut self) {
-        if let Some(SettingsPageData::About(d)) = self.settings.data.as_mut() {
-            d.redact = self.settings.report_redact;
-            d.include_logs = self.settings.report_include_logs;
-            d.report = build_report(&d.info, d.redact, d.include_logs);
-            self.settings.report = d.report.clone();
-        }
-    }
-
     // ---------- 主题与语言 ----------
 
     pub(super) fn toggle_theme(&mut self, ui: &mut Ui<'_>) {

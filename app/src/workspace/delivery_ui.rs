@@ -68,6 +68,7 @@ fn render_staging(
         if ui
             .button(tr0("p2.delivery.clear"))
             .small()
+            .danger()
             .disabled(delivery.staging.is_empty())
             .clicked()
         {
@@ -98,7 +99,7 @@ fn render_staging(
                     is_dir,
                 });
             }
-            if ui.button(tr0("settings.remove")).small().ghost().clicked() {
+            if ui.button(tr0("settings.remove")).small().danger().clicked() {
                 actions.push(DeliveryAction::RemoveStaging(entry.id.clone()));
             }
         });
@@ -191,7 +192,12 @@ fn render_localsend(
                 .placeholder(tr0("p2.localsend.aliasPlaceholder"))
                 .response();
         });
-        if ui.button(tr0("p2.localsend.saveAlias")).small().clicked() {
+        if ui
+            .button(tr0("p2.localsend.saveAlias"))
+            .small()
+            .primary()
+            .clicked()
+        {
             actions.push(DeliveryAction::SaveAlias);
         }
     });
@@ -203,7 +209,12 @@ fn render_localsend(
                 .placeholder(tr0("p2.localsend.dirPlaceholder"))
                 .response();
         });
-        if ui.button(tr0("p2.localsend.saveDir")).small().clicked() {
+        if ui
+            .button(tr0("p2.localsend.saveDir"))
+            .small()
+            .primary()
+            .clicked()
+        {
             actions.push(DeliveryAction::SaveDir);
         }
         if ui
@@ -232,7 +243,12 @@ fn render_localsend(
                 .aria_label(tr0("ui.497"))
                 .response();
         });
-        if ui.button(tr0("network.connect-short")).small().clicked() {
+        if ui
+            .button(tr0("network.connect-short"))
+            .small()
+            .primary()
+            .clicked()
+        {
             actions.push(DeliveryAction::Connect);
         }
         if let Some(device) = delivery.device.clone() {

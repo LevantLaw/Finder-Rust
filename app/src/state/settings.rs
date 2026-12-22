@@ -785,12 +785,7 @@ pub enum SettingsAction {
     ChooseReceiveDir,
     LocalSendStart,
     LocalSendStop,
-    ReportRedactToggle(bool),
-    ReportIncludeLogsToggle(bool),
-    RefreshReport,
-    CopyReport,
     OpenGithub,
-    OpenFeedback,
     /// 迁移区块动作，转交 `FinderApp::handle_migration_action`。
     Migration(MigrationAction),
     HintsToggle(bool),

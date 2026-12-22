@@ -86,7 +86,7 @@ pub fn render(ui: &mut Ui<'_>, state: &mut SandboxState, actions: &mut Vec<Sandb
                 if ui
                     .button(tr0("sandbox.revoke"))
                     .small()
-                    .ghost()
+                    .danger()
                     .disabled(state.busy)
                     .clicked()
                 {

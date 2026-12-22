@@ -2094,6 +2094,7 @@ p2-migration-run = Migrer les données
 p2-migration-rolledBackNotice = Paramètres d'avant la migration restaurés.
 p2-migration-rollback = Annuler la migration
 p2-about-version = Version
+p2-about-repo = Dépôt
 p2-about-settingsDb = Base de données des réglages
 p2-about-searchDb = Base de données de recherche
 p2-about-tagsDb = Base de données des étiquettes

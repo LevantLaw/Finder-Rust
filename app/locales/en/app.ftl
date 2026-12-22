@@ -2094,6 +2094,7 @@ p2-migration-run = Migrate data
 p2-migration-rolledBackNotice = Restored the settings from before the migration.
 p2-migration-rollback = Roll back migration
 p2-about-version = Version
+p2-about-repo = Repository
 p2-about-settingsDb = Settings database
 p2-about-searchDb = Search database
 p2-about-tagsDb = Tags database

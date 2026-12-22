@@ -15,7 +15,6 @@ pub const ROLLBACK_DIALOG_KEY: &str = "migration-rollback";
 
 /// 迁移区块内容：状态行、迁移键或备份路径、迁移与回滚按钮。
 pub fn render(ui: &mut Ui<'_>, migration: &mut MigrationState, actions: &mut Vec<MigrationAction>) {
-    ui.text(tr0("p2.migration.title")).font_bold();
     if let Some(error) = migration.error.clone() {
         ui.alert(error).danger();
     }
@@ -33,6 +32,7 @@ pub fn render(ui: &mut Ui<'_>, migration: &mut MigrationState, actions: &mut Vec
         if ui
             .button(tr0("p2.migration.run"))
             .small()
+            .primary()
             .disabled(migration.busy)
             .clicked()
         {
@@ -57,7 +57,7 @@ pub fn render(ui: &mut Ui<'_>, migration: &mut MigrationState, actions: &mut Vec
         && ui
             .button(tr0("p2.migration.rollback"))
             .small()
-            .ghost()
+            .danger()
             .disabled(migration.busy)
             .clicked()
     {

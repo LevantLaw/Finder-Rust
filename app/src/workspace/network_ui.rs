@@ -179,7 +179,7 @@ fn render_mount(ui: &mut Ui<'_>, network: &mut NetworkState, actions: &mut Vec<N
             if ui
                 .button(tr0("p2.network.unmount"))
                 .small()
-                .ghost()
+                .danger()
                 .clicked()
             {
                 actions.push(NetworkAction::RequestUnmount(mount.clone()));
@@ -210,7 +210,7 @@ fn render_locations(ui: &mut Ui<'_>, network: &mut NetworkState, actions: &mut V
             if ui
                 .button(tr0("tasks.action.delete"))
                 .small()
-                .ghost()
+                .danger()
                 .clicked()
             {
                 actions.push(NetworkAction::DeleteLocation(location.id.clone()));
@@ -315,7 +315,7 @@ fn render_sftp(ui: &mut Ui<'_>, network: &mut NetworkState, actions: &mut Vec<Ne
             && ui
                 .button(tr0("network.disconnect"))
                 .small()
-                .ghost()
+                .danger()
                 .clicked()
         {
             actions.push(NetworkAction::Disconnect);
