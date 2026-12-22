@@ -42,3 +42,45 @@ fn default_new_file_name_uses_document_kinds() {
         format!("{}.key", tr0("menu.new.slides"))
     );
 }
+
+#[test]
+fn open_external_paths_navigates_dir_and_reveals_file() {
+    let dir = std::env::temp_dir().join(format!("finder-rust-open-ext-{}", std::process::id()));
+    let file = dir.join("sample.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&file, "ok").unwrap();
+    let canonical_dir = std::fs::canonicalize(&dir).unwrap();
+
+    let mut app = super::FinderApp::with_language(Some("en"));
+    assert!(app.open_external_paths(std::slice::from_ref(&dir)));
+    assert_eq!(app.window.active().path, canonical_dir.to_string_lossy());
+    assert_eq!(app.pending_select, None);
+
+    assert!(app.open_external_paths(std::slice::from_ref(&file)));
+    assert_eq!(app.window.active().path, canonical_dir.to_string_lossy());
+    assert_eq!(
+        app.pending_select.as_deref(),
+        Some(file.to_string_lossy().as_ref())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn navigate_resolves_symlink_directory_to_canonical_path() {
+    let base = std::env::temp_dir().join(format!("finder-rust-symlink-nav-{}", std::process::id()));
+    let real_dir = base.join("real-drive");
+    let link_dir = base.join("cloud-link");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let _ = std::fs::remove_file(&link_dir);
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    let canonical_real = std::fs::canonicalize(&real_dir).unwrap();
+
+    let mut app = super::FinderApp::with_language(Some("en"));
+    let pool = app.window.active_pool;
+    app.navigate(pool, link_dir.to_string_lossy().into_owned());
+    assert_eq!(app.window.active().path, canonical_real.to_string_lossy());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

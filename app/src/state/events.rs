@@ -455,6 +455,10 @@ pub enum AppEvent {
         op_id: u64,
         result: Result<Vec<DiskInfo>, AppError>,
     },
+    /// 后台探测的容器运行时列表（Docker、OrbStack、Rancher Desktop）。
+    ContainerMountsLoaded {
+        mounts: Vec<crate::logic::sidebar::ContainerMount>,
+    },
     /// 照片元数据读取完成。
     PhotoMetaDone {
         op_id: u64,

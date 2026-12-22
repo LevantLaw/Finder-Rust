@@ -718,9 +718,14 @@ impl PaneState {
     /// 按视图显示顺序列出选中的路径，用于拖出等需要稳定顺序的场景。
     pub fn selected_in_display_order(&self) -> Vec<String> {
         let mut ordered: Vec<String> = Vec::new();
+        // 用 HashSet 记录已收进结果的路径，第二段补齐隐藏/折叠选中项时做 O(1) 去重，
+        // 避免每帧对大选区做 O(n²) 的 `iter().any` 扫描。
+        let mut seen: HashSet<&str> = HashSet::new();
         for &entry_index in &self.flat_indices {
             if let Some(entry) = self.entries.get(entry_index) {
-                if self.selected_paths.contains(&entry.logic.path) {
+                if self.selected_paths.contains(&entry.logic.path)
+                    && seen.insert(entry.logic.path.as_str())
+                {
                     ordered.push(entry.logic.path.clone());
                 }
             }
@@ -730,7 +735,7 @@ impl PaneState {
         }
         // 被分组隐藏或折叠的选中项也要带上，保持选择完整。
         for path in &self.selected_paths {
-            if !ordered.iter().any(|existing| existing == path) {
+            if seen.insert(path.as_str()) {
                 ordered.push(path.clone());
             }
         }
@@ -969,5 +974,53 @@ impl WindowState {
     pub fn active_mut(&mut self) -> &mut PaneState {
         let pool = self.active_pool.min(3);
         &mut self.panes[pool]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view_entry(index: usize) -> ViewEntry {
+        let path = format!("/root/item-{index:05}");
+        ViewEntry {
+            logic: LogicFileEntry {
+                name: format!("item-{index:05}"),
+                path,
+                kind: LogicKind::File,
+                size: 0.0,
+                modified_ms: None,
+                created_ms: None,
+            },
+            icon: IconDescriptor::Glyph {
+                name: "file".into(),
+                tint: None,
+            },
+        }
+    }
+
+    #[test]
+    fn selected_in_display_order_keeps_display_order_and_dedupes_large_selection() {
+        let mut pane = PaneState::new("/root".into());
+        // 大规模选区：1 万个条目，每个条目指向自己；flat_indices 故意乱序，验证结果按显示顺序。
+        const TOTAL: usize = 10_000;
+        pane.entries = (0..TOTAL).map(view_entry).collect();
+        pane.flat_indices = (0..TOTAL).rev().collect();
+        for index in 0..TOTAL {
+            pane.selected_paths.insert(format!("/root/item-{index:05}"));
+        }
+        // 再补一个不在视图条目里（被隐藏/折叠）的选中路径，验证末尾补齐且不重复。
+        let hidden = "/root/hidden/item".to_owned();
+        pane.selected_paths.insert(hidden.clone());
+
+        let ordered = pane.selected_in_display_order();
+        assert_eq!(ordered.len(), TOTAL + 1);
+        for (position, path) in ordered.iter().take(TOTAL).enumerate() {
+            let expected = format!("/root/item-{:05}", TOTAL - 1 - position);
+            assert_eq!(path, &expected);
+        }
+        assert_eq!(ordered.last().map(String::as_str), Some(hidden.as_str()));
+        let unique: HashSet<&str> = ordered.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), ordered.len());
     }
 }

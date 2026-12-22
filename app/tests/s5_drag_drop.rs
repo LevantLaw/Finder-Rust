@@ -28,6 +28,9 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&db_root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&db_root).unwrap();
+        // 导航会解析成真实路径；临时目录可能位于 /tmp 符号链接下，先规范化。
+        let root = std::fs::canonicalize(&root).unwrap();
+        let db_root = std::fs::canonicalize(&db_root).unwrap();
         let previous_home = std::env::var_os("HOME");
         let previous_db = std::env::var_os("FINDER_RUST_DB_PATH");
         let previous_thumbs = std::env::var_os("FINDER_RUST_THUMBNAIL_CACHE");

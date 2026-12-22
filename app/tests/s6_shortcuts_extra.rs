@@ -31,6 +31,9 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&db_root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&db_root).unwrap();
+        // 导航会解析成真实路径；临时目录可能位于 /tmp 符号链接下，先规范化。
+        let root = std::fs::canonicalize(&root).unwrap();
+        let db_root = std::fs::canonicalize(&db_root).unwrap();
         let previous_home = std::env::var_os("HOME");
         let previous_db = std::env::var_os("FINDER_RUST_DB_PATH");
         let previous_thumbs = std::env::var_os("FINDER_RUST_THUMBNAIL_CACHE");
@@ -110,7 +113,9 @@ fn scroll_to(harness: &mut Harness<FinderApp>, role: Role, name: &str) -> bool {
         {
             return true;
         }
-        harness.scroll_at((650.0, 420.0), 0.0, 140.0);
+        // 设置 sheet 的滚动视口在右侧内容区（导航栏在左）。取内容区中部的点滚动，
+        // 避免落在导航栏/间隙上导致滚动无效。
+        harness.scroll_at((950.0, 420.0), 0.0, 140.0);
     }
     harness
         .find(role, name)

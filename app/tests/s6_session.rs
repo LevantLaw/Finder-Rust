@@ -40,6 +40,10 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&db_root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&db_root).unwrap();
+        // 导航会把目录解析成真实路径（展开符号链接）；临时目录常位于 /tmp 符号链接下，
+        // 先规范化，避免测试里保存的偏好路径与导航后的真实路径对不上。
+        let root = std::fs::canonicalize(&root).unwrap();
+        let db_root = std::fs::canonicalize(&db_root).unwrap();
         let previous_home = std::env::var_os("HOME");
         let previous_db = std::env::var_os("FINDER_RUST_DB_PATH");
         let previous_thumbs = std::env::var_os("FINDER_RUST_THUMBNAIL_CACHE");
@@ -443,6 +447,48 @@ fn new_pane_uses_display_defaults_and_start_path() {
     assert_eq!(harness.app.pane(1).view_mode, ViewMode::Grid);
     assert_eq!(harness.app.pane(1).sort, custom_sort());
     assert_eq!(harness.app.pane(1).history.entries, vec![start_s]);
+}
+
+#[test]
+fn new_pane_ignores_stale_directory_prefs_and_uses_global_defaults() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("new-pane-dirprefs");
+    let start = fixture.root.join("start");
+    std::fs::create_dir_all(&start).unwrap();
+    std::fs::write(start.join("start.txt"), b"s").unwrap();
+    let start_s = start.to_string_lossy().into_owned();
+    set_display_defaults(&start_s, "Single", "Grid");
+    // 默认起始目录留有旧偏好：列表视图、按名称升序，与全局默认完全相反。
+    {
+        let services = app_services::FinderServices::new();
+        services
+            .save_directory_preferences(
+                start_s.clone(),
+                r#"{"ViewMode":1,"Sort":0,"Ascending":true,"Priority":1,"GroupField":0}"#.into(),
+            )
+            .unwrap();
+    }
+
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 900.0), app);
+    wait_for(&mut harness, "start listing", |harness| {
+        harness.find(Role::Label, "start.txt").is_some()
+    });
+
+    // 新增窗格严格走全局默认，不被旧目录偏好覆盖。
+    switch_layout(&mut harness, "Two columns");
+    wait_for(&mut harness, "new pane loaded at start path", |harness| {
+        harness.app.pane_count() == 2
+            && harness.app.pane(1).path == start_s
+            && harness.app.pane(1).total > 0
+    });
+    // 多等几帧，确认异步回来的目录偏好不会把视图改回去。
+    for _ in 0..10 {
+        harness.frame();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(harness.app.pane(1).view_mode, ViewMode::Grid);
+    assert_eq!(harness.app.pane(1).sort, custom_sort());
 }
 
 #[test]

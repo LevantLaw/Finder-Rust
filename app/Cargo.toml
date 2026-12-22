@@ -43,3 +43,4 @@ external-binaries = [
 minimum-system-version = "13.0"
 signing-identity = "-"
 entitlements = "Entitlements.plist"
+info-plist-path = "Info.plist"

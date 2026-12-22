@@ -32,6 +32,9 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&db_root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&db_root).unwrap();
+        // 导航会解析成真实路径；临时目录可能位于 /tmp 符号链接下，先规范化。
+        let root = std::fs::canonicalize(&root).unwrap();
+        let db_root = std::fs::canonicalize(&db_root).unwrap();
         let previous_home = std::env::var_os("HOME");
         let previous_db = std::env::var_os("FINDER_RUST_DB_PATH");
         let previous_thumbs = std::env::var_os("FINDER_RUST_THUMBNAIL_CACHE");
@@ -213,6 +216,42 @@ fn top_bar_double_click_maximizes_and_title_follows_navigation() {
         harness.frame()
     };
     assert_eq!(out.window_maximized, Some(true));
+}
+
+#[test]
+fn sidebar_volumes_use_cached_native_icons_once() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("sidebar-volume-icons");
+    let volume = contracts::DiskInfo {
+        identity: "test-volume".into(),
+        path: "/Volumes/ExternalDrive".into(),
+        name: "ExternalDrive".into(),
+        format: Some("APFS".into()),
+        device_identifier: None,
+        volume_uuid: None,
+        total_bytes: 0,
+        free_bytes: 0,
+        is_read_only: false,
+        is_external: true,
+        is_disk_image: false,
+        can_eject: true,
+        used_percent: 0.0,
+    };
+    harness.app.debug_set_home_disks(vec![volume.clone()]);
+    wait_for(
+        &mut harness,
+        "disk row rendered with icon cache",
+        |harness| {
+            harness.find(Role::Link, "ExternalDrive").is_some()
+                && harness.app.mount_icon_cached(&volume.path)
+        },
+    );
+    // 后续帧不得再触发重复读取：仍是同一个缓存条目（失败时也保留占位，回退通用图标）。
+    for _ in 0..5 {
+        harness.frame();
+    }
+    assert!(harness.app.mount_icon_cached(&volume.path));
+    assert!(harness.find(Role::Link, "ExternalDrive").is_some());
 }
 
 #[test]

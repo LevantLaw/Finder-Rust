@@ -1,5 +1,17 @@
 use super::*;
 
+/// 解析真实目录路径（展开符号链接，与原生 Finder 进入目录时的路径语义一致）；
+/// 哨兵路径或不存在的路径保持原样。
+fn resolve_dir_path(path: String) -> String {
+    if path == HOME_PATH || path == TRASH_PATH {
+        return path;
+    }
+    std::fs::canonicalize(&path)
+        .ok()
+        .and_then(|resolved| resolved.to_str().map(str::to_owned))
+        .unwrap_or(path)
+}
+
 impl FinderApp {
     pub(super) fn start_load(&mut self, pool: usize, path: String, preserve_selection: bool) {
         if path == HOME_PATH {
@@ -229,7 +241,7 @@ impl FinderApp {
         } else if path == "~/.Trash" {
             TRASH_PATH.to_owned()
         } else {
-            path
+            resolve_dir_path(path)
         };
         let current = self.window.panes[pool].path.clone();
         if current == path {
@@ -352,19 +364,9 @@ impl FinderApp {
         for pool in removed {
             self.release_pane(pool);
         }
-        // 原版新增窗格打开设置里的默认起始路径（DefaultStartPath），目录不存在时回退 home。
-        let raw_start = self
-            .shared
-            .services
-            .get_setting("DefaultStartPath".to_owned())
-            .ok()
-            .flatten();
-        let start = crate::logic::tabs::resolve_default_start_path(
-            raw_start.as_deref(),
-            &self.home_dir,
-            |dir| Ok::<bool, std::io::Error>(std::path::Path::new(dir).is_dir()),
-        );
-        // 新窗格套用「设置-显示」的全局默认视图与排序，并读取目录偏好覆盖。
+        // 新增窗格打开设置里的默认起始路径，并套用「设置-显示」的全局默认视图与排序。
+        // 新增窗格严格走全局默认，不读取目录偏好，避免旧目录记忆覆盖默认视图。
+        let start = self.default_start_path();
         let (view_mode, sort) = self.global_defaults();
         for &pool in &added {
             self.release_pane(pool);
@@ -375,7 +377,6 @@ impl FinderApp {
                 pane.history = push_history(&EMPTY_HISTORY, &start);
             }
             self.start_load(pool, start.clone(), false);
-            self.load_directory_prefs(pool);
         }
         if let Some(last) = added.last() {
             self.window.active_pool = *last;

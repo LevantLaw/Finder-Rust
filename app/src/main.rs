@@ -25,7 +25,15 @@ fn configure_dev_bridge_helpers() {
 
 fn main() -> Result<(), cpui::Error> {
     configure_dev_bridge_helpers();
-    let app = FinderApp::new();
+    let mut app = FinderApp::new();
+    let initial_paths: Vec<std::path::PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+        .map(std::path::PathBuf::from)
+        .collect();
+    if !initial_paths.is_empty() {
+        app.open_external_paths(&initial_paths);
+    }
     let options = app.options();
     cpui::run(options, app)
 }

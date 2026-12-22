@@ -31,7 +31,9 @@ impl FinderApp {
                             .fill()
                             .overflow_hidden()
                             .gap(gap)
-                            .m(OUTER_MARGIN)
+                            .ml(1.0)
+                            .mr(OUTER_MARGIN)
+                            .my(OUTER_MARGIN)
                             .children(|ui| {
                                 for col in 0..def.columns {
                                     let weight = col_weights
@@ -91,7 +93,9 @@ impl FinderApp {
                     .fill()
                     .overflow_hidden()
                     .gap(gap)
-                    .when(multi, |row| row.mt(8).mx(4))
+                    .ml(1.0)
+                    .mr(OUTER_MARGIN)
+                    .my(OUTER_MARGIN)
                     .children(|ui| {
                         for col in 0..def.columns {
                             let weight = col_weights
@@ -670,10 +674,15 @@ impl FinderApp {
                                                     )
                                                     .clicked()
                                                 {
+                                                    let home = Some(home_dir.as_str());
                                                     let text = if selected.is_empty() {
-                                                        path.clone()
+                                                        real_path(path, home)
                                                     } else {
-                                                        selected.join("\n")
+                                                        selected
+                                                            .iter()
+                                                            .map(|p| real_path(p, home))
+                                                            .collect::<Vec<_>>()
+                                                            .join("\n")
                                                     };
                                                     ui.copy_text(text);
                                                 }
@@ -1267,7 +1276,7 @@ pub(super) fn pane_toolbar(
                                 .button(tr0("ui.362"))
                                 .icon(trash_icon)
                                 .small()
-                                .ghost()
+                                .danger()
                                 .clicked()
                             {
                                 actions.push(PaneAction::FileAction(FileAction::EmptyTrash));

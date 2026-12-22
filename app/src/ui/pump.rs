@@ -1012,6 +1012,7 @@ impl FinderApp {
                                 self.home.prefs = data.prefs;
                             }
                             self.home.disks = data.disks;
+                            self.sync_volume_icons();
                             self.home.favorites = data.favorites;
                             self.home.tags = data.tags;
                             self.home.tag_paths = data.tag_paths;
@@ -1406,31 +1407,9 @@ impl FinderApp {
                 },
                 AppEvent::MountsLoaded { op_id: _, mounts } => {
                     self.mounts_loaded = true;
-                    let pending: Vec<String> = mounts
-                        .iter()
-                        .map(|mount| mount.mount_point.clone())
-                        .filter(|point| !self.mount_icons.contains_key(point))
-                        .collect();
                     self.network.mounts = mounts;
-                    for point in &pending {
-                        self.mount_icons.insert(point.clone(), None);
-                    }
-                    if !pending.is_empty() {
-                        let services = Arc::clone(&self.shared.services);
-                        let sink = Arc::clone(&self.shared.sink);
-                        let _ = thread::Builder::new()
-                            .name("finder-mount-icons".into())
-                            .spawn(move || {
-                                let icons = pending
-                                    .into_iter()
-                                    .map(|point| {
-                                        let icon = services.icon_for_path(point.clone());
-                                        (point, icon)
-                                    })
-                                    .collect();
-                                sink.send(AppEvent::MountIconsLoaded { icons });
-                            });
-                    }
+                    // 网络挂载与侧栏「磁盘」共用按路径缓存的原生图标（只后台读一次）。
+                    self.sync_volume_icons();
                 }
                 AppEvent::MountIconsLoaded { icons } => {
                     for (point, encoded) in icons {
@@ -1690,9 +1669,13 @@ impl FinderApp {
                         Ok(disks) => {
                             self.tools.disks = disks;
                             self.tools.error = None;
+                            self.sync_volume_icons();
                         }
                         Err(error) => self.tools.error = Some(error.message),
                     }
+                }
+                AppEvent::ContainerMountsLoaded { mounts } => {
+                    self.container_mounts = mounts;
                 }
                 AppEvent::PhotoMetaDone {
                     op_id,

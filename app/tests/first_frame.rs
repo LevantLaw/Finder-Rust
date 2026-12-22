@@ -33,6 +33,8 @@ fn first_frame_renders_and_navigates() {
     std::fs::create_dir_all(root.join("Desktop")).unwrap();
     std::fs::create_dir_all(root.join("subdir")).unwrap();
     std::fs::create_dir_all(root.join("Downloads")).unwrap();
+    // 导航会解析成真实路径；临时目录可能位于 /tmp 符号链接下，先规范化。
+    let root = std::fs::canonicalize(&root).unwrap();
     std::fs::write(root.join("a.txt"), b"a").unwrap();
     std::fs::write(root.join("b.txt"), b"bb").unwrap();
     std::fs::write(root.join("Desktop").join("note.txt"), b"note").unwrap();

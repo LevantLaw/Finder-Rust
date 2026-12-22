@@ -65,6 +65,17 @@ impl FinderApp {
             });
     }
 
+    /// 后台探测容器运行时（会 fork `pgrep`），结果经事件回传，避免占用 UI 线程。
+    pub(super) fn spawn_container_mounts_load(&mut self) {
+        let sink = Arc::clone(&self.shared.sink);
+        let _ = thread::Builder::new()
+            .name("finder-tools".into())
+            .spawn(move || {
+                let mounts = crate::logic::sidebar::detect_container_mounts();
+                sink.send(AppEvent::ContainerMountsLoaded { mounts });
+            });
+    }
+
     pub(super) fn spawn_plugins_load(&mut self, refresh: bool) {
         let op_id = self.next_op();
         self.latest_op.insert(OpSlot::Plugins, op_id);

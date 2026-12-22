@@ -15,6 +15,92 @@ impl FinderApp {
         (view, sort)
     }
 
+    /// 「设置-显示」里的默认起始路径；空值用 ~/Downloads，目录不存在时回退 home。
+    pub(super) fn default_start_path(&self) -> String {
+        let raw = self
+            .shared
+            .services
+            .get_setting("DefaultStartPath".into())
+            .ok()
+            .flatten();
+        crate::logic::tabs::resolve_default_start_path(raw.as_deref(), &self.home_dir, |dir| {
+            Ok::<bool, std::io::Error>(std::path::Path::new(dir).is_dir())
+        })
+    }
+
+    /// 新建窗口的初始状态：与新增窗格一致，走「设置-显示」的默认布局、起始路径、
+    /// 视图与排序，不读取任何目录偏好。
+    pub(super) fn fresh_window_context(&self) -> WindowContext {
+        let mut ctx = WindowContext::new(&self.home_dir);
+        let layout = self
+            .shared
+            .services
+            .get_setting("DefaultPaneLayout".into())
+            .ok()
+            .flatten()
+            .as_deref()
+            .and_then(PaneLayout::from_str)
+            .unwrap_or(PaneLayout::Single);
+        let count = pane_layout_def(layout).slots.len();
+        let start = self.default_start_path();
+        let (view_mode, sort) = self.global_defaults();
+        ctx.state.layout = layout;
+        ctx.state.order = (0..count).collect();
+        ctx.state.active_pool = 0;
+        for pane in &mut ctx.state.panes[..count] {
+            pane.path = start.clone();
+            pane.history = push_history(&EMPTY_HISTORY, &start);
+            pane.view_mode = view_mode;
+            pane.sort = sort;
+        }
+        ctx
+    }
+
+    /// 侧栏「磁盘」与网络挂载共用的原生图标缓存：按路径只后台读取一次。
+    /// 新出现的路径先登记占位再批量读取，已登记（含读取中或失败）的路径不再重复发起；
+    /// 失败保持 None，渲染时回退通用图标。
+    pub(super) fn sync_volume_icons(&mut self) {
+        let paths: Vec<String> = self
+            .network
+            .mounts
+            .iter()
+            .map(|mount| mount.mount_point.clone())
+            .chain(
+                self.home
+                    .disks
+                    .iter()
+                    .chain(self.tools.disks.iter())
+                    .filter(|disk| !disk.is_disk_image)
+                    .map(|disk| disk.path.clone()),
+            )
+            .filter(|path| !path.is_empty() && path != "/")
+            .collect();
+        let mut pending: Vec<String> = Vec::new();
+        for path in paths {
+            if !self.mount_icons.contains_key(&path) {
+                self.mount_icons.insert(path.clone(), None);
+                pending.push(path);
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        let services = Arc::clone(&self.shared.services);
+        let sink = Arc::clone(&self.shared.sink);
+        let _ = thread::Builder::new()
+            .name("finder-volume-icons".into())
+            .spawn(move || {
+                let icons = pending
+                    .into_iter()
+                    .map(|point| {
+                        let icon = services.icon_for_path(point.clone());
+                        (point, icon)
+                    })
+                    .collect();
+                sink.send(AppEvent::MountIconsLoaded { icons });
+            });
+    }
+
     /// 启动恢复：会话快照里的布局、各窗格路径、活动窗格与排序；没有快照时用
     /// 「设置-显示」的默认窗格布局与起始路径。失效目录回退 `home_dir`。
     pub(super) fn apply_session_snapshot(
@@ -323,13 +409,21 @@ impl FinderApp {
         if !self.window_order.contains(&window) {
             self.window_order.push(window);
         }
-        let ctx = self
-            .windows
-            .remove(&window)
-            .unwrap_or_else(|| WindowContext::new(&self.home_dir));
+        let (ctx, fresh) = match self.windows.remove(&window) {
+            Some(ctx) => (ctx, false),
+            None => (self.fresh_window_context(), true),
+        };
         self.load_window_scratch(ctx);
         self.scratch_owner = Some(window);
         self.active_window = window;
+        // 新窗口的首帧还没发起过目录加载：按初始窗格补一次，避免停在空白列表。
+        if fresh {
+            let order = self.window.order.clone();
+            for pool in order {
+                let path = self.window.panes[pool].path.clone();
+                self.start_load(pool, path, false);
+            }
+        }
     }
 
     /// 窗口标题：工作区或主页显示应用名，否则显示活动目录名。
@@ -346,12 +440,11 @@ impl FinderApp {
     }
 
     /// 新建窗口：用 `Window::named(("main", n))` 与 `ui.open_window` 请求打开。
+    /// 初始状态在窗口激活时按「设置-显示」默认值构造（见 `fresh_window_context`）。
     pub(super) fn open_new_window(&mut self, ui: &mut Ui<'_>) {
         let id = self.next_window_id;
         self.next_window_id += 1;
         let window = Window::named(("main", id));
-        self.windows
-            .insert(window, WindowContext::new(&self.home_dir));
         if !self.window_order.contains(&window) {
             self.window_order.push(window);
         }

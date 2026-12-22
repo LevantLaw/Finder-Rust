@@ -451,6 +451,24 @@ impl FinderApp {
         }
     }
 
+    /// 探测四个常见云盘目录（iCloud、Dropbox、OneDrive、Google Drive）是否存在。
+    /// 不在渲染路径上每帧调用：启动时算一次，之后随磁盘低频刷新一起更新。
+    pub(super) fn probe_sidebar_clouds(&mut self) {
+        let home = self.home_dir.clone();
+        let mut clouds: Vec<(String, String)> = Vec::new();
+        let icloud = Path::new(&home).join("Library/Mobile Documents/com~apple~CloudDocs");
+        if icloud.is_dir() {
+            clouds.push((icloud.to_string_lossy().into_owned(), tr0("ui.760")));
+        }
+        for name in ["Dropbox", "OneDrive", "Google Drive"] {
+            let path = Path::new(&home).join(name);
+            if path.is_dir() {
+                clouds.push((path.to_string_lossy().into_owned(), name.to_owned()));
+            }
+        }
+        self.sidebar_clouds = clouds;
+    }
+
     pub(super) fn refresh_sidebar_cache(&mut self) {
         let version = self.shared.services.settings_version();
         if self.sidebar_cache_version == Some(version) {
@@ -465,6 +483,7 @@ impl FinderApp {
         }
         self.sidebar_prefs = prefs;
         self.sidebar_groups = parse_sidebar_groups(read(SIDEBAR_GROUPS_KEY).as_deref());
+        self.sidebar_favorites_order = parse_favorite_order(read(FAVORITES_ORDER_KEY).as_deref());
         let mut hidden = HashMap::new();
         for item in SIDEBAR_VISIBILITY_ITEMS {
             let shown = crate::logic::thumbnail::parse_bool_setting(
@@ -500,13 +519,8 @@ impl FinderApp {
         let prefs = self.sidebar_prefs.clone();
         let hidden = self.sidebar_hidden.clone();
         let groups = self.sidebar_groups.clone();
-        let raw_order = self
-            .shared
-            .services
-            .get_setting(FAVORITES_ORDER_KEY.into())
-            .ok()
-            .flatten();
-        let order = parse_favorite_order(raw_order.as_deref());
+        // 常用位置顺序随 `settings_version` 刷新到缓存，这里每帧直接读，不再查 SQLite。
+        let order = self.sidebar_favorites_order.clone();
         let mut pins = prefs.pins.clone();
         for token in &order {
             if is_pin_token(token) {
@@ -622,17 +636,8 @@ impl FinderApp {
         disks.retain(|disk| !disk.is_disk_image);
         let container_mounts = self.container_mounts.clone();
         let mut container_ejects: Vec<String> = Vec::new();
-        let mut clouds: Vec<(String, String)> = Vec::new();
-        let icloud = Path::new(&home).join("Library/Mobile Documents/com~apple~CloudDocs");
-        if icloud.is_dir() {
-            clouds.push((icloud.to_string_lossy().into_owned(), tr0("ui.760")));
-        }
-        for name in ["Dropbox", "OneDrive", "Google Drive"] {
-            let path = Path::new(&home).join(name);
-            if path.is_dir() {
-                clouds.push((path.to_string_lossy().into_owned(), name.to_owned()));
-            }
-        }
+        // 云盘目录探测结果在首帧缓存一次（`probe_sidebar_clouds`），这里每帧直接读。
+        let clouds = self.sidebar_clouds.clone();
         let tags: Vec<contracts::Tag> = if self.home.tags.is_empty() {
             self.tags_cache.clone()
         } else {
@@ -668,7 +673,9 @@ impl FinderApp {
                 .w_fill()
                 .h_fill()
                 .p(8)
-                .m(8)
+                .ml(8)
+                .my(8)
+                .mr(2)
                 .rounded_lg()
                 .gap(2)
                 .bg(theme.muted.alpha(0.45))
@@ -812,7 +819,16 @@ impl FinderApp {
                                     }
                                 }
                                 for disk in &disks {
-                                    let icon = glyph_for(ui, "hard-drive", theme.font_size + 3.0);
+                                    // 侧栏「磁盘」里的卷（含外置卷/网络卷）统一走按路径缓存的原生图标，
+                                    // 未命中或读取失败时回退通用硬盘图标。
+                                    let icon = mount_icons
+                                        .get(&disk.path)
+                                        .cloned()
+                                        .flatten()
+                                        .map(cpui::IconSource::Bitmap)
+                                        .unwrap_or_else(|| {
+                                            glyph_for(ui, "hard-drive", theme.font_size + 3.0)
+                                        });
                                     let response = ui
                                         .sidebar_item(
                                             &mut current,

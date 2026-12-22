@@ -270,6 +270,10 @@ pub struct FinderApp {
     sidebar_prefs: SidebarPrefs,
     sidebar_groups: Vec<SidebarGroup>,
     sidebar_hidden: HashMap<String, bool>,
+    /// 侧栏「常用位置」顺序（已解析的 token）；随 `settings_version` 刷新，侧栏每帧直接读这里。
+    sidebar_favorites_order: Vec<String>,
+    /// 侧栏云盘目录缓存（路径、显示名）；启动与低频刷新时探测，避免每帧 `is_dir()`。
+    sidebar_clouds: Vec<(String, String)>,
     sidebar_cache_version: Option<u64>,
     /// 拖宽后待写回的宽度与防抖到期时间。
     sidebar_width_pending: Option<i32>,
@@ -333,6 +337,32 @@ struct ConflictCheck {
 impl FinderApp {
     pub fn new() -> Self {
         Self::with_language(None)
+    }
+
+    /// 处理系统（如 macOS「在 Finder 中打开」/ LaunchServices）或命令行传入的外部路径。
+    /// 目录直接导航进入；文件导航到其父目录并选中该文件。返回是否有有效路径被处理。
+    pub fn open_external_paths(&mut self, paths: &[std::path::PathBuf]) -> bool {
+        let mut handled = false;
+        let pool = self.window.active_pool;
+        for path in paths {
+            let Some(text) = path.to_str() else {
+                continue;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if path.is_dir() {
+                self.pending_select = None;
+                self.navigate(pool, text.to_owned());
+                handled = true;
+            } else if let Some(parent) = path.parent().and_then(|p| p.to_str()) {
+                let target_dir = if parent.is_empty() { "/" } else { parent };
+                self.pending_select = Some(text.to_owned());
+                self.navigate(pool, target_dir.to_owned());
+                handled = true;
+            }
+        }
+        handled
     }
 
     /// 测试用构造：可强制界面语言，避免依赖系统语言。
@@ -481,6 +511,8 @@ impl FinderApp {
             sidebar_prefs: SidebarPrefs::default(),
             sidebar_groups: Vec::new(),
             sidebar_hidden: HashMap::new(),
+            sidebar_favorites_order: Vec::new(),
+            sidebar_clouds: Vec::new(),
             sidebar_cache_version: None,
             sidebar_width_pending: None,
             sidebar_width_due: None,
@@ -539,6 +571,8 @@ impl FinderApp {
             let path = app.window.panes[pool].path.clone();
             app.start_load(pool, path, false);
         }
+        // 云盘目录只探测这一次，之后随低频刷新更新，渲染不再每帧 `is_dir()`。
+        app.probe_sidebar_clouds();
         app
     }
 
@@ -799,12 +833,16 @@ impl App for FinderApp {
         self.maybe_load_network();
         self.maybe_load_mounts();
         self.maybe_load_status_disks();
+        // 磁盘列表/挂载列表可能在任意帧更新：补齐新路径的原生图标（已缓存的不重复读取）。
+        self.sync_volume_icons();
         // 挂载是动态的：定时重扫磁盘与容器运行时，让 dmg/iso 和 Docker 类应用出现或退出后
-        // 侧栏「挂载」分组自动出现、更新或消失。
+        // 侧栏「挂载」分组自动出现、更新或消失。`detect_container_mounts` 会 fork `pgrep`，
+        // 移到后台线程执行，结果经事件回传，主线程不再同步阻塞。
         if self.last_elapsed >= self.next_disk_refresh_at {
-            self.next_disk_refresh_at = self.last_elapsed + Duration::from_secs(2);
-            self.container_mounts = crate::logic::sidebar::detect_container_mounts();
+            self.next_disk_refresh_at = self.last_elapsed + Duration::from_secs(5);
             self.spawn_disk_load();
+            self.spawn_container_mounts_load();
+            self.probe_sidebar_clouds();
         }
         self.maybe_parse_mount(ui);
         self.maybe_load_tools();
@@ -856,6 +894,7 @@ impl App for FinderApp {
             ui.row().fill().children(|ui| {
                 let mut sidebar_width = self.sidebar_prefs.width as f32;
                 ui.resizable(&mut sidebar_width)
+                    .borderless()
                     .min(crate::logic::sidebar::MIN_WIDTH as f32)
                     .max(crate::logic::sidebar::MAX_WIDTH as f32)
                     .first(|ui| {
@@ -918,8 +957,9 @@ impl App for FinderApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         self.shared.sink.set_waker(app.waker());
         self.pump();
+        let opened = self.open_external_paths(app.opened_paths());
         let open: Vec<Window> = app.windows().to_vec();
-        let actions = self.update_actions(app.reopened(), &open);
+        let actions = self.update_actions(app.reopened() || opened, &open);
         if let Some(window) = actions.hide {
             app.hide_window(window);
         }
