@@ -3,7 +3,39 @@ use super::*;
 impl FinderApp {
     pub(super) fn pump(&mut self) {
         let mut prune_clipboard = false;
-        while let Ok(event) = self.events.try_recv() {
+        let prev_owner = self.scratch_owner;
+        while let Ok(routed) = self.events.try_recv() {
+            match routed.target {
+                Some(target) => {
+                    // 窗口私有事件：切到目标窗口上下文处理，处理完立刻切回进入前的窗口，
+                    // 让随后的全局事件始终在进入 `pump` 时的上下文上运行。
+                    if self.switch_scratch_for_event(target) {
+                        self.handle_event(routed.event, &mut prune_clipboard);
+                        self.restore_scratch_owner(prev_owner);
+                    }
+                    // 目标窗口已关闭：直接丢弃该事件。
+                }
+                None => {
+                    self.handle_event(routed.event, &mut prune_clipboard);
+                }
+            }
+        }
+        self.restore_scratch_owner(prev_owner);
+        if prune_clipboard {
+            self.clipboard
+                .retain_existing(|path| Path::new(path).exists());
+        }
+        self.drain_pending_conflicts();
+        self.rebuild_dirty();
+        self.settle_pending_select();
+    }
+
+    /// 处理单个事件（调用方负责在此之前/之后切好窗口上下文）。
+    fn handle_event(&mut self, event: AppEvent, prune_clipboard: &mut bool) {
+        // 用单次循环包住 match，保留原逻辑里「跳过当前事件」的 `continue` 写法
+        // （`take()` 后条件为 None，循环随即结束）。
+        let mut event = Some(event);
+        while let Some(event) = event.take() {
             match event {
                 AppEvent::DirBatch {
                     pool,
@@ -29,7 +61,7 @@ impl FinderApp {
                     if is_final {
                         pane.loading = false;
                         pane.request_id = None;
-                        prune_clipboard = self.clipboard.mode == ClipMode::Cut;
+                        *prune_clipboard = self.clipboard.mode == ClipMode::Cut;
                     }
                 }
                 AppEvent::DirFailed {
@@ -105,20 +137,25 @@ impl FinderApp {
                     }
                 }
                 AppEvent::DirectoryChanged(paths) => {
-                    let mut reload = Vec::new();
-                    for (pool, pane) in self.window.panes.iter().enumerate() {
-                        if pane.watched_path.is_none() || pane.path == TRASH_PATH {
-                            continue;
+                    // 同一目录可能正被多个窗口打开，逐个窗口检查并刷新匹配的窗格。
+                    // 每个窗口刷新时用该窗口自己的上下文（`reload_pane` → `start_load`
+                    // 通过 `window_sink()` 把新的批次事件回传给对应窗口）。
+                    self.for_each_window_context(|app| {
+                        let mut reload = Vec::new();
+                        for (pool, pane) in app.window.panes.iter().enumerate() {
+                            if pane.watched_path.is_none() || pane.path == TRASH_PATH {
+                                continue;
+                            }
+                            let current = pane.path.as_str();
+                            let matches = paths.iter().any(|changed| changed == current);
+                            if matches {
+                                reload.push(pool);
+                            }
                         }
-                        let current = pane.path.as_str();
-                        let matches = paths.iter().any(|changed| changed == current);
-                        if matches {
-                            reload.push(pool);
+                        for pool in reload {
+                            app.reload_pane(pool);
                         }
-                    }
-                    for pool in reload {
-                        self.reload_pane(pool);
-                    }
+                    });
                 }
                 AppEvent::ImageLoaded { key, bitmap } => {
                     self.images.finish_pending(&key, bitmap);
@@ -1781,13 +1818,6 @@ impl FinderApp {
                 }
             }
         }
-        if prune_clipboard {
-            self.clipboard
-                .retain_existing(|path| Path::new(path).exists());
-        }
-        self.drain_pending_conflicts();
-        self.rebuild_dirty();
-        self.settle_pending_select();
     }
 
     pub(super) fn drain_pending_conflicts(&mut self) {

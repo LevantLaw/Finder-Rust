@@ -11,7 +11,7 @@ use contracts::{
     PhotoAnalysis, PhotoAnalysisStats, PhotoCover, PhotoMetadata, PluginExecutionResult,
     SandboxStatus, SearchHit, SftpEntry, Tag, TaskSnapshot,
 };
-use cpui::{Bitmap, Waker};
+use cpui::{Bitmap, Waker, Window};
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -506,22 +506,35 @@ pub enum AppEvent {
     },
 }
 
+/// 事件通道信封：`target` 指明这个事件读写哪个窗口的私有上下文，`None` 表示应用级全局事件。
+#[derive(Debug)]
+pub struct RoutedEvent {
+    pub target: Option<Window>,
+    pub event: AppEvent,
+}
+
 /// 事件通道加当前窗口的 Waker；后台线程发送事件后唤醒界面重绘。
 pub struct EventSink {
-    tx: Sender<AppEvent>,
+    tx: Sender<RoutedEvent>,
     waker: Mutex<Option<Waker>>,
 }
 
 impl EventSink {
-    pub fn new(tx: Sender<AppEvent>) -> Self {
+    pub fn new(tx: Sender<RoutedEvent>) -> Self {
         Self {
             tx,
             waker: Mutex::new(None),
         }
     }
 
+    /// 全局事件（不属于某个窗口）：多窗口共享的缓存类事件走这里。
     pub fn send(&self, event: AppEvent) {
-        if self.tx.send(event).is_err() {
+        self.send_to(None, event);
+    }
+
+    /// 归属某个窗口的事件：消费时会在该窗口的上下文里处理。
+    pub fn send_to(&self, target: Option<Window>, event: AppEvent) {
+        if self.tx.send(RoutedEvent { target, event }).is_err() {
             return;
         }
         let waker = self.waker.lock().ok().and_then(|slot| slot.clone());
@@ -534,6 +547,23 @@ impl EventSink {
         if let Ok(mut slot) = self.waker.lock() {
             *slot = Some(waker);
         }
+    }
+}
+
+/// 绑定单个窗口的事件出口：内部持有线程安全的 `EventSink`，可克隆进后台线程。
+#[derive(Clone)]
+pub struct WindowSink {
+    sink: Arc<EventSink>,
+    target: Window,
+}
+
+impl WindowSink {
+    pub fn new(sink: Arc<EventSink>, target: Window) -> Self {
+        Self { sink, target }
+    }
+
+    pub fn send(&self, event: AppEvent) {
+        self.sink.send_to(Some(self.target), event);
     }
 }
 

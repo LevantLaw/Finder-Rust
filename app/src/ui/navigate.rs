@@ -37,7 +37,7 @@ impl FinderApp {
             return;
         }
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let pane = &mut self.window.panes[pool];
         if let Some(old_id) = pane.request_id.take() {
             services.cancel_request(old_id);
@@ -180,7 +180,7 @@ impl FinderApp {
 
     pub(super) fn spawn_child_load(&mut self, pool: usize, seq: u64, path: String, tree: bool) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let request_path = path.clone();
         let event_path = path.clone();
         let request_id = child_request_id(pool, seq, tree, &event_path);
@@ -217,15 +217,16 @@ impl FinderApp {
                 }
             });
         if spawned.is_err() {
+            let sink = self.window_sink();
             if tree {
-                self.shared.sink.send(AppEvent::TreeLoaded {
+                sink.send(AppEvent::TreeLoaded {
                     pool,
                     seq,
                     path,
                     result: Err("failed to start directory loader".to_owned()),
                 });
             } else {
-                self.shared.sink.send(AppEvent::ColumnLoaded {
+                sink.send(AppEvent::ColumnLoaded {
                     pool,
                     seq,
                     path,
@@ -549,10 +550,13 @@ impl FinderApp {
 }
 
 impl FinderApp {
+    /// 文件操作完成后刷新每个打开窗口的所有窗格，避免非活动窗口显示过期内容。
     pub(super) fn reload_all_panes(&mut self) {
-        for pool in self.window.order.clone() {
-            self.reload_pane(pool);
-        }
+        self.for_each_window_context(|app| {
+            for pool in app.window.order.clone() {
+                app.reload_pane(pool);
+            }
+        });
     }
 
     pub(super) fn settle_pending_select(&mut self) {

@@ -130,7 +130,7 @@ impl FinderApp {
         self.info.hash_error = None;
         self.ui_latest_op.insert(UiSlot::Hash, op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let spawned = thread::Builder::new()
             .name("finder-hash".into())
             .spawn(move || {
@@ -149,7 +149,7 @@ impl FinderApp {
 
     pub(super) fn spawn_quicklook(&mut self, path: String) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-quicklook".into())
@@ -168,7 +168,7 @@ impl FinderApp {
 
     pub(super) fn spawn_open_in_terminal(&mut self, path: String) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-terminal".into())
@@ -187,7 +187,7 @@ impl FinderApp {
 
     pub(super) fn spawn_open_with(&mut self, path: String, bundle_id: String) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-open-with".into())
@@ -212,7 +212,7 @@ impl FinderApp {
         let op_id = self.next_op();
         self.ui_latest_op.insert(UiSlot::DefaultApp, op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-choose-app".into())
@@ -236,7 +236,7 @@ impl FinderApp {
         let op_id = self.next_op();
         self.ui_latest_op.insert(UiSlot::Volume, op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-disk-eject".into())

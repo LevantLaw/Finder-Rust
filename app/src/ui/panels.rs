@@ -123,7 +123,7 @@ impl FinderApp {
         self.preview.loading = true;
         self.ui_latest_op.insert(UiSlot::Preview, op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.to_owned();
         let spawned = thread::Builder::new()
             .name("finder-preview".into())
@@ -165,7 +165,7 @@ impl FinderApp {
             .unwrap_or(false);
         if is_image {
             let services = Arc::clone(&self.shared.services);
-            let sink = Arc::clone(&self.shared.sink);
+            let sink = self.window_sink();
             let target = path.to_owned();
             let spawned = thread::Builder::new()
                 .name("finder-photo-meta".into())
@@ -186,7 +186,7 @@ impl FinderApp {
         }
         // 默认应用与候选；读取失败写入 open_error，供信息面板显示。
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.to_owned();
         let spawned = thread::Builder::new()
             .name("finder-info-apps".into())
@@ -220,7 +220,7 @@ impl FinderApp {
             self.info.open_error = Some("failed to start default-app loader".to_owned());
         }
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.to_owned();
         let spawned = thread::Builder::new()
             .name("finder-info-tags".into())
@@ -241,7 +241,7 @@ impl FinderApp {
         // 卷信息按活动窗格路径匹配：信息目标可能是文件，但卷应由其所在窗格的目录决定。
         let pane_path = self.window.active().path.clone();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let spawned = thread::Builder::new()
             .name("finder-info-volume".into())
             .spawn(move || {
@@ -265,7 +265,7 @@ impl FinderApp {
     pub(super) fn spawn_set_info_rating(&mut self, path: String, stars: u8) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let spawned = thread::Builder::new()
             .name("finder-info-rating".into())
             .spawn(move || {
@@ -289,7 +289,7 @@ impl FinderApp {
         let op_id = self.next_op();
         self.ui_latest_op.insert(UiSlot::InfoTags, op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.to_owned();
         let spawned = thread::Builder::new()
             .name("finder-info-tags".into())
@@ -312,7 +312,7 @@ impl FinderApp {
     /// 写入信息目标的完整标签列表（用于添加或删除单个标签）。
     pub(super) fn spawn_write_info_tags(&mut self, path: String, ids: Vec<String>) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-info-tag-write".into())
@@ -1258,7 +1258,7 @@ impl FinderApp {
             .cloned();
         let current: Vec<String> = self.info.tags.iter().map(|tag| tag.id.clone()).collect();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-info-tag-add".into())

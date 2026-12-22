@@ -52,7 +52,7 @@ impl FinderApp {
             *preview_due = None;
         }
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-batch-preview".into())
             .spawn(move || {
@@ -78,7 +78,7 @@ impl FinderApp {
     pub(super) fn spawn_presets_load(&mut self) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-presets".into())
             .spawn(move || {
@@ -104,7 +104,7 @@ impl FinderApp {
         let preset = crate::batch_rename_ui::build_preset(name, rules, options);
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-preset-save".into())
             .spawn(move || match services.save_batch_rename_preset(preset) {
@@ -124,7 +124,7 @@ impl FinderApp {
     pub(super) fn delete_batch_preset(&mut self, name: String) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-preset-delete".into())
             .spawn(move || match services.delete_batch_rename_preset(name) {
@@ -235,7 +235,7 @@ impl FinderApp {
     pub(super) fn spawn_toggle_tag(&mut self, paths: Vec<String>, tag_id: String) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-tag-toggle".into())
             .spawn(move || {
@@ -271,7 +271,7 @@ impl FinderApp {
     pub(super) fn spawn_set_rating(&mut self, paths: Vec<String>, stars: u8) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-rating".into())
             .spawn(move || {
@@ -317,7 +317,7 @@ impl FinderApp {
         self.latest_op.insert(OpSlot::Tags, op_id);
         self.dialog_op = Some(op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-tag-create".into())
             .spawn(move || match services.create_tag(name, None) {
@@ -373,7 +373,7 @@ impl FinderApp {
     {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-op".into())
             .spawn(move || {
@@ -610,7 +610,7 @@ impl FinderApp {
     ) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let check_sources = sources.clone();
         let check_dest = dest_dir.clone();
         let _ = thread::Builder::new()
@@ -719,7 +719,7 @@ impl FinderApp {
         let op_id = self.next_op();
         self.latest_op.insert(OpSlot::ExternalDrop, op_id);
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-drop-check".into())
             .spawn(move || {
@@ -1084,7 +1084,7 @@ impl FinderApp {
     pub(super) fn spawn_open_with_other(&mut self, paths: Vec<String>) {
         let op_id = self.next_op();
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-open-with-other".into())
             .spawn(move || {
@@ -1107,7 +1107,7 @@ impl FinderApp {
     /// 「移动到…→ 选取…」：后台调系统目录选择器，结果回界面线程。
     pub(super) fn spawn_move_to_choose(&mut self, paths: Vec<String>) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-move-choose".into())
             .spawn(move || {
@@ -1195,7 +1195,7 @@ impl FinderApp {
 impl FinderApp {
     pub(super) fn spawn_open_entries(&mut self, path: String) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let target = path.clone();
         let spawned = thread::Builder::new()
             .name("finder-open".into())

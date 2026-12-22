@@ -1514,7 +1514,7 @@ impl FinderApp {
                     let op_id = self.next_op();
                     self.latest_op.insert(OpSlot::ExternalDrop, op_id);
                     let services = Arc::clone(&self.shared.services);
-                    let sink = Arc::clone(&self.shared.sink);
+                    let sink = self.window_sink();
                     let retry_paths = paths.clone();
                     let _ = thread::Builder::new()
                         .name("finder-drop-access".into())
@@ -1598,7 +1598,7 @@ impl FinderApp {
                         ui.close_dialog(key);
                         let op_id = self.next_op();
                         let services = Arc::clone(&self.shared.services);
-                        let sink = Arc::clone(&self.shared.sink);
+                        let sink = self.window_sink();
                         let _ = thread::Builder::new()
                             .name("finder-localsend".into())
                             .spawn(move || {

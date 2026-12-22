@@ -278,7 +278,7 @@ impl FinderApp {
             return;
         }
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let thread_path = path.clone();
         let _ = thread::Builder::new()
             .name("finder-dir-prefs-load".into())
@@ -302,7 +302,7 @@ impl FinderApp {
             return;
         }
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let thread_path = path.clone();
         let _ = thread::Builder::new()
             .name("finder-dir-prefs-save".into())
@@ -329,7 +329,7 @@ impl FinderApp {
             return;
         }
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let thread_path = path.clone();
         let _ = thread::Builder::new()
             .name("finder-dir-prefs-reset".into())
@@ -424,6 +424,61 @@ impl FinderApp {
                 self.start_load(pool, path, false);
             }
         }
+    }
+
+    /// 消费某窗口后台事件前切到它的上下文。与 `activate_window` 不同：不改写
+    /// `active_window`，不为已关闭的窗口新建上下文，也不触发新窗口首帧加载。
+    /// 返回 false 表示目标窗口已关闭，调用方应丢弃这个事件。
+    pub(super) fn switch_scratch_for_event(&mut self, window: Window) -> bool {
+        if self.scratch_owner == Some(window) {
+            return true;
+        }
+        if !self.window_order.contains(&window) {
+            return false;
+        }
+        // 还在打开列表里却没有保存的上下文：窗口尚未绘制过，不凭空新建也不触发首帧加载。
+        let Some(ctx) = self.windows.remove(&window) else {
+            return false;
+        };
+        self.park_window_scratch();
+        self.load_window_scratch(ctx);
+        self.scratch_owner = Some(window);
+        true
+    }
+
+    /// 切到某个窗口后还原回进入前的窗口上下文（`pump` 处理事件、跨窗口广播收尾都用它）。
+    pub(super) fn restore_scratch_owner(&mut self, prev: Option<Window>) {
+        if self.scratch_owner == prev {
+            return;
+        }
+        self.park_window_scratch();
+        let restored = prev
+            .filter(|owner| self.window_order.contains(owner))
+            .and_then(|owner| self.windows.remove(&owner));
+        match restored {
+            Some(ctx) => {
+                self.load_window_scratch(ctx);
+                self.scratch_owner = prev;
+            }
+            None => {
+                self.load_window_scratch(WindowContext::new(&self.home_dir));
+                self.scratch_owner = None;
+            }
+        }
+    }
+
+    /// 依次在每个已打开（且已有上下文）的窗口里执行一段动作，结束后恢复到原窗口上下文。
+    /// 用于 DirectoryChanged、文件操作完成等需要广播到所有窗口的刷新。
+    pub(super) fn for_each_window_context(&mut self, mut action: impl FnMut(&mut Self)) {
+        let prev = self.scratch_owner;
+        let windows: Vec<Window> = self.window_order.clone();
+        for window in windows {
+            if !self.switch_scratch_for_event(window) {
+                continue;
+            }
+            action(self);
+        }
+        self.restore_scratch_owner(prev);
     }
 
     /// 窗口标题：工作区或主页显示应用名，否则显示活动目录名。

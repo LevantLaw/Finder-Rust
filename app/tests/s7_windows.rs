@@ -10,6 +10,7 @@ use cpui::{App, FrameOutput, Shortcut, Window};
 use cpui_test::{Harness, Role, Setup};
 use finder_desktop::i18n::tr0;
 use finder_desktop::shortcuts::build_keymap;
+use finder_desktop::state::AppEvent;
 use finder_desktop::ui::FinderApp;
 use finder_desktop::workspace::WorkspacePage;
 
@@ -95,6 +96,21 @@ fn setup(name: &str) -> (Fixture, Harness<FinderApp>) {
         harness.find(Role::Label, "alpha.txt").is_some()
     });
     (fixture, harness)
+}
+
+/// 直接驱动 `pump()`（不经过绘制）直到条件满足，用于多窗口路由测试固定当前窗口。
+fn pump_until<F>(harness: &mut Harness<FinderApp>, what: &str, check: F)
+where
+    F: Fn(&FinderApp) -> bool,
+{
+    for _ in 0..500 {
+        harness.app.debug_pump();
+        if check(&harness.app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
 }
 
 #[test]
@@ -287,4 +303,123 @@ fn sidebar_mounts_lists_disk_images_and_ejects() {
     wait_for(&mut harness, "eject result reported", |harness| {
         harness.app.info_open_error().is_some()
     });
+}
+
+/// 多窗口后台事件路由：窗口 A 的目录加载结果即使窗口 B 是当前活动窗口，也要落进 A、
+/// 结束 A 的加载态，且不污染 B。
+#[test]
+fn background_load_routes_to_originating_window() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("route-load");
+    let window_b = Window::named(("main", 7));
+    let root = fixture.root.to_string_lossy().into_owned();
+    // 窗口 A 要加载的另一个目录，只有它自己的一个文件。
+    let other = fixture.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("only.txt"), b"x").unwrap();
+    let other = other.to_string_lossy().into_owned();
+
+    // 窗口 B 先打开根目录（有 alpha/beta/subdir）并停在那里（作为当前活动上下文）。
+    harness.app.debug_start_pane_load(window_b, 0, root.clone());
+    pump_until(&mut harness, "window B loaded", |app| {
+        !app.debug_window_pane_loading(window_b, 0)
+            && app.debug_window_pane_entries(window_b, 0) > 0
+    });
+    let b_entries_before = harness.app.debug_window_pane_entries(window_b, 0);
+
+    // 窗口 A（主窗口）发起一次真实目录加载，结束后切回 B 作为活动窗口。
+    harness
+        .app
+        .debug_start_pane_load(Window::MAIN, 0, other.clone());
+    harness.app.debug_focus_window(window_b);
+
+    // 直接跑 pump：A 的批次事件在 B 为当前活动窗口时被消费，但必须路由回 A。
+    pump_until(&mut harness, "window A finishes loading", |app| {
+        !app.debug_window_pane_loading(Window::MAIN, 0)
+    });
+    assert_eq!(
+        harness.app.debug_window_pane_path(Window::MAIN, 0),
+        Some(other),
+        "window A should have loaded its own directory"
+    );
+    assert!(
+        harness.app.debug_window_pane_entries(Window::MAIN, 0) > 0,
+        "window A should have received its directory entries"
+    );
+    // 窗口 B 不受影响：路径与条目数都没变，没混进 A 的 only.txt。
+    assert_eq!(
+        harness.app.debug_window_pane_path(window_b, 0),
+        Some(root),
+        "window B must stay at its own directory"
+    );
+    assert_eq!(
+        harness.app.debug_window_pane_entries(window_b, 0),
+        b_entries_before,
+        "window B must not be polluted by window A's load"
+    );
+}
+
+/// 已关闭窗口的延迟事件要被安全忽略，不崩溃也不落到别的窗口。
+#[test]
+fn closed_window_late_event_is_ignored() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("route-closed");
+    let window_b = Window::named(("main", 8));
+
+    harness.app.debug_focus_window(window_b);
+    harness.app.debug_close_window(window_b);
+    let main_entries_before = harness.app.pane(0).entries.len();
+
+    // 给已关闭的窗口 B 投递一条归属它的目录批次事件，然后 pump。
+    harness.app.debug_send_window_event(
+        window_b,
+        AppEvent::DirBatch {
+            pool: 0,
+            seq: 0,
+            path: "/nonexistent".into(),
+            entries: Vec::new(),
+            total: 0,
+            is_final: true,
+        },
+    );
+    harness.app.debug_pump();
+    harness.app.debug_pump();
+
+    // 主窗口不应被这条事件影响。
+    assert_eq!(harness.app.pane(0).entries.len(), main_entries_before);
+}
+
+/// DirectoryChanged 要刷新所有打开窗口里停在匹配目录的窗格，而不只是活动窗口。
+#[test]
+fn directory_changed_refreshes_non_active_window() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("route-dir-changed");
+    let window_b = Window::named(("main", 9));
+    let root = fixture.root.to_string_lossy().into_owned();
+
+    // 窗口 B 打开主目录并加载完成，然后切回窗口 A（B 停在上下文表里，且已注册监听）。
+    harness.app.debug_start_pane_load(window_b, 0, root.clone());
+    pump_until(&mut harness, "window B loaded", |app| {
+        !app.debug_window_pane_loading(window_b, 0)
+            && app.debug_window_pane_entries(window_b, 0) > 0
+    });
+    harness.app.debug_focus_window(window_b);
+    harness.app.debug_set_pane_watched(0, root.clone());
+    harness.app.debug_focus_window(Window::MAIN);
+    let b_entries_before = harness.app.debug_window_pane_entries(window_b, 0);
+
+    // 新增一个文件并广播目录变化，然后 pump 消费。
+    std::fs::write(fixture.root.join("newfile.txt"), b"x").unwrap();
+    harness
+        .app
+        .debug_send_event(AppEvent::DirectoryChanged(vec![root.clone()]));
+    pump_until(&mut harness, "window B refreshed", |app| {
+        !app.debug_window_pane_loading(window_b, 0)
+            && app.debug_window_pane_entries(window_b, 0) > b_entries_before
+    });
+    assert_eq!(
+        harness.app.debug_window_pane_path(window_b, 0),
+        Some(root),
+        "window B should still be at the changed directory"
+    );
 }

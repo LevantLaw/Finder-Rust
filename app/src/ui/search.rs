@@ -167,7 +167,7 @@ impl FinderApp {
     /// 读取搜索设置键并写入选项与自定义目录；同时刷新索引状态。
     pub(super) fn spawn_search_config_load(&mut self) {
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-search-config".into())
             .spawn(move || {
@@ -289,12 +289,12 @@ impl FinderApp {
             &self.search.options,
         );
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let id = request_id.clone();
         let _ = thread::Builder::new()
             .name("finder-ui".into())
             .spawn(move || {
-                let sink_for_stream = Arc::clone(&sink);
+                let sink_for_stream = sink.clone();
                 let id_for_stream = id.clone();
                 let result = services.search_stream(request, &id, move |event| {
                     sink_for_stream.send(AppEvent::SearchUpdated {
@@ -323,7 +323,7 @@ impl FinderApp {
         self.ui_latest_op.insert(UiSlot::SearchIndex, op_id);
         self.search.indexing = true;
         let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
+        let sink = self.window_sink();
         let _ = thread::Builder::new()
             .name("finder-ui".into())
             .spawn(move || {

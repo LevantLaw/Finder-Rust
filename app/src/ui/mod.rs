@@ -77,11 +77,11 @@ use crate::state::{
     DragPaths, EventSink, FileAction, FileClipboard, HomeAction, HomeData, HomeState, InfoState,
     LocalSendActionKind, ManagerOutcome, MigrationAction, MigrationState, NetworkAction,
     NetworkState, NetworkTab, OmniboxState, OpKind, OpSlot, PaneAction, PaneState, PanelMode,
-    PreviewState, PreviewTarget, SandboxAction, SandboxState, SearchAction, SearchState,
-    SelectMode, SettingsAction, SettingsAlert, SettingsPage, SettingsPageData, SettingsState,
-    SftpEdit, SharedState, ShortcutConflict, ShortcutOp, SidePanelState, SystemAction,
-    SystemOpenKind, TaskActionKind, ToolsAction, ToolsState, ToolsTab, UiSlot, ViewEntry,
-    WindowContext, WindowState, INCOMING_POLL_INTERVAL,
+    PreviewState, PreviewTarget, RoutedEvent, SandboxAction, SandboxState, SearchAction,
+    SearchState, SelectMode, SettingsAction, SettingsAlert, SettingsPage, SettingsPageData,
+    SettingsState, SftpEdit, SharedState, ShortcutConflict, ShortcutOp, SidePanelState,
+    SystemAction, SystemOpenKind, TaskActionKind, ToolsAction, ToolsState, ToolsTab, UiSlot,
+    ViewEntry, WindowContext, WindowSink, WindowState, INCOMING_POLL_INTERVAL,
 };
 use crate::theme::{self, appearance_from, scheme_from};
 use crate::views::{self, ViewCtx, ViewExtras};
@@ -111,7 +111,7 @@ pub struct FavoriteDrag {
 
 pub struct FinderApp {
     shared: Arc<SharedState>,
-    events: Receiver<AppEvent>,
+    events: Receiver<RoutedEvent>,
     home_dir: String,
     /// 当前绘制窗口的窗格状态（活动窗口在绘制期间留在同名字段，切换窗口时与 `windows` 互换）。
     window: WindowState,
@@ -384,7 +384,7 @@ impl FinderApp {
 
     fn from_parts(
         shared: Arc<SharedState>,
-        events: Receiver<AppEvent>,
+        events: Receiver<RoutedEvent>,
         language_override: Option<&str>,
     ) -> Self {
         let services = &shared.services;
@@ -595,6 +595,16 @@ impl FinderApp {
         &self.language
     }
 
+    /// 当前绘制窗口的事件出口：窗口私有后台任务把结果回传到发起它的窗口。
+    /// 以 `scratch_owner` 为准（`pump()` 处理某窗口事件期间它就是该窗口），
+    /// 没有活动上下文时退回 `active_window`，避免取错窗口。
+    pub(super) fn window_sink(&self) -> WindowSink {
+        WindowSink::new(
+            Arc::clone(&self.shared.sink),
+            self.scratch_owner.unwrap_or(self.active_window),
+        )
+    }
+
     // ---------- 测试与外部访问器 ----------
 
     pub fn current_path(&self) -> &str {
@@ -790,6 +800,105 @@ impl FinderApp {
     /// 测试用访问器：替换主页磁盘列表（侧栏「磁盘」「挂载」分组的数据源）。
     pub fn debug_set_home_disks(&mut self, disks: Vec<contracts::DiskInfo>) {
         self.home.disks = disks;
+    }
+
+    // ---------- 多窗口事件路由测试钩子（#[doc(hidden)]，仅测试使用） ----------
+
+    /// 模拟「切到另一个窗口」：把当前窗口上下文存回，并装入（或新建）目标窗口上下文。
+    /// 不改动 `active_window`，也不触发首帧加载，仅用于在测试里驱动第二个窗口。
+    #[doc(hidden)]
+    pub fn debug_focus_window(&mut self, window: Window) {
+        if !self.window_order.contains(&window) {
+            self.window_order.push(window);
+        }
+        if self.scratch_owner == Some(window) {
+            return;
+        }
+        self.park_window_scratch();
+        let ctx = self
+            .windows
+            .remove(&window)
+            .unwrap_or_else(|| self.fresh_window_context());
+        self.load_window_scratch(ctx);
+        self.scratch_owner = Some(window);
+    }
+
+    /// 模拟关闭某个窗口：移出打开列表与上下文表；若正停在它上面则清掉活动上下文。
+    #[doc(hidden)]
+    pub fn debug_close_window(&mut self, window: Window) {
+        self.window_order.retain(|open| *open != window);
+        self.windows.remove(&window);
+        if self.scratch_owner == Some(window) {
+            self.load_window_scratch(WindowContext::new(&self.home_dir));
+            self.scratch_owner = None;
+        }
+    }
+
+    /// 以指定窗口发起一次目录加载（结果作为 `target=Some(window)` 事件回传）。
+    #[doc(hidden)]
+    pub fn debug_start_pane_load(&mut self, window: Window, pool: usize, path: String) {
+        self.debug_focus_window(window);
+        self.start_load(pool, path, false);
+    }
+
+    /// 向指定窗口的队列投递一条归属该窗口的事件。
+    #[doc(hidden)]
+    pub fn debug_send_window_event(&self, window: Window, event: AppEvent) {
+        self.shared.sink.send_to(Some(window), event);
+    }
+
+    /// 直接跑一次 `pump()`，不经过绘制：用于在测试里固定活动窗口后验证路由。
+    #[doc(hidden)]
+    pub fn debug_pump(&mut self) {
+        self.pump();
+    }
+
+    /// 强制把某个窗格标记为已注册目录监听，便于测试 DirectoryChanged 的匹配逻辑。
+    #[doc(hidden)]
+    pub fn debug_set_pane_watched(&mut self, pool: usize, path: String) {
+        if let Some(pane) = self.window.panes.get_mut(pool) {
+            pane.watched_path = Some(path);
+        }
+    }
+
+    /// 指定窗口某个窗格是否仍在加载。
+    #[doc(hidden)]
+    pub fn debug_window_pane_loading(&self, window: Window, pool: usize) -> bool {
+        if self.scratch_owner == Some(window) {
+            return self.window.panes.get(pool).is_some_and(|pane| pane.loading);
+        }
+        self.windows
+            .get(&window)
+            .and_then(|ctx| ctx.state.panes.get(pool))
+            .is_some_and(|pane| pane.loading)
+    }
+
+    /// 指定窗口某个窗格的条目数。
+    #[doc(hidden)]
+    pub fn debug_window_pane_entries(&self, window: Window, pool: usize) -> usize {
+        if self.scratch_owner == Some(window) {
+            return self
+                .window
+                .panes
+                .get(pool)
+                .map_or(0, |pane| pane.entries.len());
+        }
+        self.windows
+            .get(&window)
+            .and_then(|ctx| ctx.state.panes.get(pool))
+            .map_or(0, |pane| pane.entries.len())
+    }
+
+    /// 指定窗口某个窗格当前目录路径。
+    #[doc(hidden)]
+    pub fn debug_window_pane_path(&self, window: Window, pool: usize) -> Option<String> {
+        if self.scratch_owner == Some(window) {
+            return self.window.panes.get(pool).map(|pane| pane.path.clone());
+        }
+        self.windows
+            .get(&window)
+            .and_then(|ctx| ctx.state.panes.get(pool))
+            .map(|pane| pane.path.clone())
     }
 
     // ---------- 目录加载与事件 ----------

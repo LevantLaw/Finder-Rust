@@ -717,7 +717,7 @@ mod tests {
             let event = rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("image event");
-            match event {
+            match event.event {
                 AppEvent::ImageLoaded { bitmap, .. } => {
                     assert!(bitmap.is_some());
                     received += 1;
