@@ -46,3 +46,5 @@ Thumbs.db
 
 # Internal refactor planning docs
 /docs/cpui-refactor-261220/
+
+/app/target/
