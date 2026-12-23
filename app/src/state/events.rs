@@ -8,8 +8,8 @@ use contracts::{
     AppError, BridgeStatus, DiskInfo, FileDeliveryEntry, FileEntry, InstalledPlugin,
     LocalSendDevice, LocalSendIncomingRequest, LocalSendSendResult, LocalSendStatus,
     MigrationStatus, MountInfo, NetworkLocation, NetworkMountAddress, NetworkServer, OpReport,
-    PhotoAnalysis, PhotoAnalysisStats, PhotoCover, PhotoMetadata, PluginExecutionResult,
-    SandboxStatus, SearchHit, SftpEntry, Tag, TaskSnapshot,
+    PhotoAnalysis, PhotoAnalysisStats, PhotoCover, PhotoMetadata, PluginExecutionResult, SearchHit,
+    SftpEntry, Tag, TaskSnapshot,
 };
 use cpui::{Bitmap, Waker, Window};
 use std::collections::HashMap;
@@ -31,6 +31,7 @@ pub enum AppEvent {
         pool: usize,
         seq: u64,
         path: String,
+        code: contracts::ErrorCode,
         message: String,
     },
     /// 分栏视图里子目录列的加载结果。
@@ -125,6 +126,12 @@ pub enum AppEvent {
         path: String,
         result: Result<String, AppError>,
     },
+    /// 信息面板里目录的大小与类型统计；按 `UiSlot::FolderStats` 与路径丢弃过期结果。
+    FolderStatsLoaded {
+        op_id: u64,
+        path: String,
+        result: Result<app_services::FolderStats, AppError>,
+    },
     /// 图片条目的 EXIF 元数据；按 `UiSlot::InfoMeta` 与路径丢弃过期结果。
     PhotoMetaLoaded {
         op_id: u64,
@@ -196,21 +203,9 @@ pub enum AppEvent {
         request_id: String,
         result: Result<(), AppError>,
     },
-    /// 建立索引完成；按 `UiSlot::SearchIndex` 丢弃过期结果。
-    IndexUpdated {
-        op_id: u64,
-        result: Result<contracts::SearchStatus, AppError>,
-    },
-    /// 清除搜索索引完成（搜索设置页使用）。
-    SearchIndexCleared {
-        op_id: u64,
-        result: Result<(), AppError>,
-    },
-    /// 搜索浮层打开时读到的六个设置键与索引状态。
+    /// 搜索浮层打开时读到的五个过滤选项。
     SearchConfigLoaded {
         options: crate::logic::search_model::SearchOptions,
-        custom_folders: Vec<String>,
-        status: Option<contracts::SearchStatus>,
     },
     /// 设置页一页的数据读取完成；按 `op_id` 与 `page` 丢弃过期结果。
     SettingsLoaded {
@@ -434,17 +429,6 @@ pub enum AppEvent {
         purpose: ChooseFolderPurpose,
         result: Result<Option<String>, AppError>,
     },
-    /// 沙盒状态读取、重试或刷新完成。
-    SandboxLoaded {
-        op_id: u64,
-        status: SandboxStatus,
-    },
-    /// 撤销某个授权根完成。
-    FolderRevoked {
-        op_id: u64,
-        path: String,
-        result: Result<(), AppError>,
-    },
     /// 启动时读取的桥接能力。
     BridgeStatusLoaded {
         op_id: u64,
@@ -503,6 +487,16 @@ pub enum AppEvent {
     MigrationLoaded {
         op_id: u64,
         result: Result<MigrationStatus, AppError>,
+    },
+    /// 关于页检查更新的结果。
+    UpdateChecked {
+        op_id: u64,
+        result: Result<crate::logic::update::ReleaseInfo, AppError>,
+    },
+    /// 关于页下载安装包的结果；`path` 为保存位置。
+    UpdateDownloaded {
+        op_id: u64,
+        result: Result<String, AppError>,
     },
 }
 

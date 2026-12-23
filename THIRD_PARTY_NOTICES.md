@@ -2,7 +2,32 @@
 
 ## 文件类型与文件夹图标
 
-`app/assets/icons/` 下的 `ft-*.svg` 与 `folder*.svg` 是本项目按 Arke 的扁平分层思路自行绘制的原创图形，不包含 Microsoft Fluent、Arke 或其他第三方图标素材，随本项目以 MIT 协议发布。
+除下文列出的编程语言标记外，`app/assets/icons/` 下的文件类型与文件夹图标是本项目按 Arke 的扁平分层思路自行绘制的原创图形，不包含 Microsoft Fluent、Arke 或其他第三方图标素材，随本项目以 MIT 协议发布。
+
+## Devicon
+
+`app/assets/icons/code-{cs,js,ts,py,java,cpp,rs}.svg` 中的编程语言标记来自 [Devicon](https://github.com/devicons/devicon)，按原图缩放后放入本项目的文件类型卡片。Devicon 以 MIT 协议发布；该许可覆盖图标版权，语言名称与标志的商标权仍归各自权利人所有。
+
+The MIT License (MIT)
+
+Copyright (c) 2015 konpa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Lucide
 

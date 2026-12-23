@@ -14,7 +14,6 @@ impl FinderApp {
         let mut actions: Vec<PaneAction> = Vec::new();
         let mut home_actions: Vec<HomeAction> = Vec::new();
         let mut popup = false;
-        let panel_mode = self.side_panel.visible.then_some(self.side_panel.mode);
         let (_, root) = {
             let pane = &mut self.window.panes[pool];
             // 与普通窗格一致：整体圆角，多窗格时每个窗格画轮廓、仅活动窗格高亮，单窗格不参与高亮。
@@ -33,9 +32,11 @@ impl FinderApp {
                         pane,
                         &mut actions,
                         &mut popup,
-                        &home_dir,
+                        super::pane::ToolbarPath {
+                            home_dir: &home_dir,
+                            tag_name: None,
+                        },
                         active,
-                        panel_mode,
                         compact,
                     );
                     let view = HomeView {
@@ -453,10 +454,15 @@ impl FinderApp {
                 if ui.button(tr0("home.script.add")).small().ghost().clicked() {
                     actions_ref.push(HomeAction::ScriptAdd);
                 }
-                if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                     actions_ref.push(HomeAction::ScriptCancel);
                 }
-                if ui.button(tr0("home.script.save")).primary().clicked() {
+                if ui
+                    .button(tr0("home.script.save"))
+                    .small()
+                    .primary()
+                    .clicked()
+                {
                     actions_ref.push(HomeAction::ScriptSave);
                 }
             });

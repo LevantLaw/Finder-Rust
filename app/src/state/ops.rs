@@ -60,10 +60,10 @@ pub enum OpSlot {
     Plugins,
     /// 迁移状态。
     Migration,
-    /// 沙盒状态读取、撤销与重试。
-    Sandbox,
     /// 启动时读取桥接能力。
     Bridge,
+    /// 关于页的版本更新检查与下载。
+    Update,
 }
 
 /// 任务面板当前可用的操作按钮。
@@ -81,7 +81,11 @@ pub fn task_progress(task: &TaskSnapshot) -> f32 {
     if task.total == 0 {
         return 0.0;
     }
-    (task.completed as f32 / task.total as f32).clamp(0.0, 1.0)
+    let mut done = task.completed as f32;
+    if task.files_total > 0 {
+        done += (task.files_done as f32 / task.files_total as f32).clamp(0.0, 1.0);
+    }
+    (done / task.total as f32).clamp(0.0, 1.0)
 }
 
 /// 按任务状态决定可用按钮。
@@ -542,6 +546,8 @@ mod tests {
             failures: Vec::new(),
             completed_paths: Vec::new(),
             created_at_ms: 0,
+            files_done: 0,
+            files_total: 0,
         }
     }
 

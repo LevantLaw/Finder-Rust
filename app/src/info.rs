@@ -64,11 +64,27 @@ pub fn parse_default_application(raw: &str) -> Option<DefaultApplication> {
 
 fn parse_candidate(value: &JsonValue) -> Option<AppCandidate> {
     let (bundle_id, name) = app_identity(value)?;
+    if is_system_open_with(&bundle_id) {
+        return None;
+    }
     Some(AppCandidate {
         bundle_id,
         name,
         icon_base64: icon_field(value),
     })
+}
+
+pub fn is_finder_bundle(bundle_id: &str) -> bool {
+    app_services::shell_args::is_finder_bundle(bundle_id)
+}
+
+pub fn is_terminal_bundle(bundle_id: &str) -> bool {
+    app_services::shell_args::is_terminal_bundle(bundle_id)
+}
+
+/// 访达与终端在右键菜单里有自己的「显示」「打开」动作，不能当成普通「打开方式」应用。
+pub fn is_system_open_with(bundle_id: &str) -> bool {
+    is_finder_bundle(bundle_id) || is_terminal_bundle(bundle_id)
 }
 
 /// 解析 `applications_for_path` 返回的应用数组，非法项跳过。
@@ -289,6 +305,24 @@ mod tests {
         assert!(parse_app_choice("").is_none());
         assert!(parse_app_choice("null").is_none());
         assert!(parse_app_choice(r#"{"name":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn skips_finder_and_terminal_candidates() {
+        let candidates = parse_app_candidates(
+            r#"[
+                {"bundleId":"com.apple.finder","name":"Finder"},
+                {"bundleId":"com.apple.Terminal","name":"Terminal"},
+                {"bundleId":"com.example.app","name":"Example"}
+            ]"#,
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.bundle_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["com.example.app"]
+        );
     }
 
     #[test]

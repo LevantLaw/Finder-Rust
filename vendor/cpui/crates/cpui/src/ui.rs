@@ -173,6 +173,8 @@ const RING_SLOT: u8 = u8::MAX;
 /// Control sizes, mapped to the theme's control heights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Size {
+    /// Smaller than [`Size::Small`]: for dense toolbars that sit next to a small control.
+    Tiny,
     Small,
     #[default]
     Medium,
@@ -182,6 +184,7 @@ pub(crate) enum Size {
 impl Size {
     pub(crate) fn height(self, t: &Theme) -> f32 {
         match self {
+            Size::Tiny => (t.control_height_sm - 4.0).max(16.0),
             Size::Small => t.control_height_sm,
             Size::Medium => t.control_height,
             Size::Large => t.control_height_lg,
@@ -190,6 +193,7 @@ impl Size {
 
     pub(crate) fn font(self, t: &Theme) -> f32 {
         match self {
+            Size::Tiny => (t.font_size_sm - 1.0).max(9.0),
             Size::Small => t.font_size_sm,
             Size::Medium => t.font_size,
             Size::Large => t.font_size + 1.0,
@@ -199,6 +203,7 @@ impl Size {
     /// Horizontal padding, derived from the theme spacing.
     pub(crate) fn padding(self, t: &Theme) -> f32 {
         match self {
+            Size::Tiny => t.spacing * 0.75,
             Size::Small => t.spacing * 1.25,
             Size::Medium => t.spacing * 1.75,
             Size::Large => t.spacing * 2.25,
@@ -1996,6 +2001,12 @@ impl<'a> Ui<'a> {
     /// ```
     pub fn key_pressed(&self, key: Key) -> bool {
         self.ctx.input.keys.contains(&key) && !self.ctx.key_claimed(key)
+    }
+
+    /// Returns whether the currently focused widget accepts text input (such as a text input or
+    /// text area).
+    pub fn text_input_focused(&self) -> bool {
+        self.ctx.text_claimed()
     }
 
     /// Returns whether `key` was pressed, and takes it, even from the focused widget: widgets

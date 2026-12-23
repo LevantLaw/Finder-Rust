@@ -41,19 +41,7 @@ impl FinderApp {
         self.incoming_polls
     }
 
-    // ---------- 沙盒、默认管理器与桥接 ----------
-
-    /// 测试访问器：沙盒状态（只读）。
-    pub fn sandbox_state(&self) -> &SandboxState {
-        &self.sandbox
-    }
-
-    /// 测试访问器：注入构造的沙盒状态并停止后续自动覆盖。
-    pub fn debug_set_sandbox_status(&mut self, status: contracts::SandboxStatus) {
-        self.sandbox_loaded = true;
-        self.sandbox.loading = false;
-        self.sandbox.status = Some(status);
-    }
+    // ---------- 默认管理器与桥接 ----------
 
     /// 测试访问器：模拟已发起一次目录选择（不弹系统面板），等待 `FolderChosen`。
     pub fn debug_begin_choose(&mut self, purpose: ChooseFolderPurpose) {
@@ -105,6 +93,12 @@ impl FinderApp {
     /// 测试访问器：工具页状态（只读）。
     pub fn tools_state(&self) -> &ToolsState {
         &self.tools
+    }
+
+    /// 测试访问器：替换工具页的磁盘列表并清除展开的详情。
+    pub fn debug_set_tools_disks(&mut self, disks: Vec<contracts::DiskInfo>) {
+        self.tools.disks = disks;
+        self.tools.selected_disk = None;
     }
 
     /// 测试访问器：迁移区块状态（只读）。
@@ -373,81 +367,6 @@ impl FinderApp {
             });
     }
 
-    /// 沙盒状态：首帧后台读一次。
-    pub(super) fn maybe_load_sandbox(&mut self) {
-        if !self.sandbox_loaded {
-            self.sandbox_loaded = true;
-            self.refresh_sandbox();
-        }
-    }
-
-    /// 后台重新读一次 `sandbox_status()`；撤销、重试与选择文件夹后也走这里。
-    pub(super) fn refresh_sandbox(&mut self) {
-        let op_id = self.next_op();
-        self.latest_op.insert(OpSlot::Sandbox, op_id);
-        self.sandbox.loading = true;
-        let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
-        let _ = thread::Builder::new()
-            .name("finder-sandbox".into())
-            .spawn(move || {
-                let status = services.sandbox_status();
-                sink.send(AppEvent::SandboxLoaded { op_id, status });
-            });
-    }
-
-    /// 沙盒区块渲染时记下的动作。
-    pub(super) fn handle_sandbox_action(&mut self, action: SandboxAction) {
-        match action {
-            SandboxAction::ChooseFolder => {
-                self.spawn_choose_folder(ChooseFolderPurpose::Sandbox);
-            }
-            SandboxAction::Revoke(path) => {
-                self.sandbox.confirm_revoke = Some(path);
-            }
-            SandboxAction::RevokeConfirmed => {
-                if let Some(path) = self.sandbox.confirm_revoke.take() {
-                    self.spawn_revoke_folder(path);
-                }
-            }
-            SandboxAction::RevokeCancelled => {
-                self.sandbox.confirm_revoke = None;
-            }
-            SandboxAction::Retry => {
-                let op_id = self.next_op();
-                self.latest_op.insert(OpSlot::Sandbox, op_id);
-                self.sandbox.busy = true;
-                self.sandbox.loading = true;
-                let services = Arc::clone(&self.shared.services);
-                let sink = Arc::clone(&self.shared.sink);
-                let _ = thread::Builder::new()
-                    .name("finder-sandbox".into())
-                    .spawn(move || {
-                        let status = services.sandbox_retry_unavailable();
-                        sink.send(AppEvent::SandboxLoaded { op_id, status });
-                    });
-            }
-        }
-    }
-
-    pub(super) fn spawn_revoke_folder(&mut self, path: String) {
-        let op_id = self.next_op();
-        self.latest_op.insert(OpSlot::Sandbox, op_id);
-        self.sandbox.busy = true;
-        let services = Arc::clone(&self.shared.services);
-        let sink = Arc::clone(&self.shared.sink);
-        let _ = thread::Builder::new()
-            .name("finder-sandbox".into())
-            .spawn(move || {
-                let result = services.revoke_folder_access(path.clone());
-                sink.send(AppEvent::FolderRevoked {
-                    op_id,
-                    path,
-                    result,
-                });
-            });
-    }
-
     /// 桥接能力：启动后首帧后台读一次。
     pub(super) fn maybe_load_bridge_status(&mut self) {
         if self.bridge_loaded {
@@ -577,7 +496,7 @@ impl FinderApp {
             DeliveryAction::Close => self.leave_workspace(),
             DeliveryAction::StageCurrent => {
                 let path = self.window.panes[self.window.active_pool].path.clone();
-                if path == HOME_PATH || path == TRASH_PATH {
+                if path == HOME_PATH || path == TRASH_PATH || is_tag_path(&path) {
                     return;
                 }
                 self.spawn_staging_add(vec![path], Some(StagingAfter::ToastStaged));

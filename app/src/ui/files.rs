@@ -7,6 +7,39 @@ impl FinderApp {
             key,
             undo,
             danger,
+            destructive: false,
+            category: crate::logic::notify::ToastCategory::Other,
+        });
+    }
+
+    /// 文件操作结果提示：属于「文件操作」类目，可撤销时按 `destructive` 决定按钮颜色
+    /// 与是否常驻（危险操作不自动关闭）。
+    pub(super) fn push_file_op_toast(
+        &mut self,
+        text: String,
+        key: String,
+        undo: bool,
+        destructive: bool,
+    ) {
+        self.pending_toasts.push(PendingToast {
+            text,
+            key,
+            undo,
+            danger: false,
+            destructive: destructive && undo,
+            category: crate::logic::notify::ToastCategory::FileOp,
+        });
+    }
+
+    /// 复制路径的提示，单独一类，可在设置里关闭。
+    pub(super) fn push_copy_path_toast(&mut self) {
+        self.pending_toasts.push(PendingToast {
+            text: tr0("ui.runtime.107"),
+            key: "copy-path".into(),
+            undo: false,
+            danger: false,
+            destructive: false,
+            category: crate::logic::notify::ToastCategory::CopyPath,
         });
     }
 
@@ -390,7 +423,7 @@ impl FinderApp {
     pub(super) fn confirm_trash_enabled(&self) -> bool {
         self.shared
             .services
-            .get_setting("confirm_trash".into())
+            .get_setting("confirm_before_trash".into())
             .ok()
             .flatten()
             .map(|value| value != "false")
@@ -852,6 +885,7 @@ impl FinderApp {
                 self.window.panes[pool].apply_select(&path, index, mode);
                 self.schedule_session_save();
             }
+            PaneAction::SelectionChanged => self.schedule_session_save(),
             PaneAction::Open { path, is_dir } => self.open_entry(pool, path, is_dir),
             PaneAction::SetSortField(field) => self.set_sort_field(pool, field),
             PaneAction::SetSortPriority(priority) => self.set_sort_priority(pool, priority),
@@ -940,6 +974,7 @@ impl FinderApp {
                     pane.pending_scroll = None;
                 }
             }
+            PaneAction::OpenSearch => self.open_search(),
             PaneAction::OpenOmnibox => self.open_omnibox(pool),
             PaneAction::CloseOmnibox => {
                 self.window.panes[pool].omnibox = None;
@@ -996,15 +1031,55 @@ impl FinderApp {
             PaneAction::EditScriptCommands { path } => {
                 self.handle_home_action(pool, HomeAction::EditScriptCommands(path));
             }
-            PaneAction::CopyFilePromises { paths } => {
-                self.spawn_shell_action(move |services| {
-                    services.copy_file_promises(paths)?;
-                    Ok(())
+            PaneAction::CreateShortcut { paths } => {
+                let suffix = tr0("shortcut.suffix");
+                let mut links = Vec::new();
+                for source in paths {
+                    let src = std::path::Path::new(&source);
+                    let parent = src.parent().unwrap_or_else(|| std::path::Path::new("/"));
+                    let stem = src
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let mut name = format!("{stem} {suffix}");
+                    let mut n = 2;
+                    while parent.join(&name).symlink_metadata().is_ok() {
+                        name = format!("{stem} {suffix} {n}");
+                        n += 1;
+                    }
+                    links.push((source, name));
+                }
+                let _ = self.spawn_op(OpKind::CreateFolder, move |services| {
+                    let mut completed = Vec::new();
+                    for (source, name) in links {
+                        completed.push(services.create_symlink(source, name)?);
+                    }
+                    Ok(OpReport {
+                        completed,
+                        ..OpReport::default()
+                    })
                 });
             }
             PaneAction::OpenWith { paths, bundle_id } => {
                 self.spawn_shell_action(move |services| {
                     services.open_with_app(paths, bundle_id)?;
+                    Ok(())
+                });
+            }
+            PaneAction::OpenWithAlways {
+                paths,
+                bundle_id,
+                extension,
+            } => {
+                // Command/Shift 之外的 Option 变体：先用这个应用打开，再把它设为该扩展名的默认应用。
+                self.spawn_shell_action(move |services| {
+                    services.open_with_app(paths, bundle_id.clone())?;
+                    if !services.set_default_application_for_extension(extension, bundle_id)? {
+                        return Err(AppError::new(
+                            contracts::ErrorCode::Unsupported,
+                            "LaunchServices could not set the default application",
+                        ));
+                    }
                     Ok(())
                 });
             }

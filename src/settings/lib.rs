@@ -1,6 +1,7 @@
 //! 设置与目录偏好的 SQLite 持久化。
 
 pub mod apps;
+mod icons_native;
 pub mod launch_services;
 pub mod shortcuts;
 pub mod theme;

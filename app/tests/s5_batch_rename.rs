@@ -746,6 +746,11 @@ fn batch_rename_preset_save_and_load_roundtrip() {
             .any(|preset| preset.name == "MyPreset")
     });
 
+    // 保存后预设行会插入左栏，对话框内容变高、底部按钮随滚动区下移；
+    // 等这一行真正出现在界面上，布局稳定后再点取消，避免点到按钮原来的位置。
+    wait_for(&mut harness, "preset row shown", |harness| {
+        harness.find(Role::Label, "MyPreset").is_some()
+    });
     harness.click(Role::Button, &tr0("dialog.cancel"));
     wait_for(&mut harness, "dialog closed", |harness| {
         !harness.app.dialog_is_open()

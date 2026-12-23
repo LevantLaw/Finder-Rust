@@ -90,8 +90,16 @@ fn render_group(ui: &mut Ui<'_>, title: String, empty: bool, rows: impl FnOnce(&
         ui.text(title).text_sm().font_semibold().muted();
         if empty {
             ui.text(tr0("home.recentEmpty")).text_sm().muted();
+            return;
         }
-        rows(ui);
+        let theme = ui.theme();
+        ui.column()
+            .w_fill()
+            .gap(0)
+            .bg(theme.surface)
+            .border(1, theme.border)
+            .rounded_lg()
+            .children(rows);
     });
 }
 
@@ -102,29 +110,38 @@ fn render_recent_paths(ui: &mut Ui<'_>, view: &HomeView<'_>, actions: &mut Vec<H
         .filter(|path| path.as_str() != HOME_PATH && path.as_str() != TRASH_PATH)
         .take(5)
         .collect();
-    render_group(ui, tr0("home.recentPaths"), paths.is_empty(), |ui| {
-        for path in paths {
+    let empty = paths.is_empty();
+    render_group(ui, tr0("home.recentPaths"), empty, |ui| {
+        for (index, path) in paths.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
             let label = display_path(path, Some(view.home_dir));
             let icon_name = if path.as_str() == view.home_dir {
                 "home"
             } else {
                 "folder"
             };
-            ui.row().w_fill().gap(4).items_center().children(|ui| {
-                let icon = crate::icons::glyph_for(ui, icon_name, ui.theme().font_size + 3.0);
-                let mut current: Option<String> = None;
-                let clicked = ui
-                    .sidebar_item(&mut current, Some(path.clone()), label)
-                    .icon(icon)
-                    .response()
-                    .clicked();
-                if clicked {
-                    actions.push(HomeAction::Navigate(path.clone()));
-                }
-                if open_path_button(ui).clicked() {
-                    actions.push(HomeAction::Navigate(path.clone()));
-                }
-            });
+            ui.row()
+                .w_fill()
+                .gap(4)
+                .items_center()
+                .pr(8)
+                .children(|ui| {
+                    let icon = crate::icons::glyph_for(ui, icon_name, ui.theme().font_size + 3.0);
+                    let mut current: Option<String> = None;
+                    let clicked = ui
+                        .sidebar_item(&mut current, Some((*path).clone()), label)
+                        .icon(icon)
+                        .response()
+                        .clicked();
+                    if clicked {
+                        actions.push(HomeAction::Navigate((*path).clone()));
+                    }
+                    if open_path_button(ui).clicked() {
+                        actions.push(HomeAction::Navigate((*path).clone()));
+                    }
+                });
         }
     });
 }
@@ -150,24 +167,33 @@ fn render_recent_file_group(
     items: &[&String],
     actions: &mut Vec<HomeAction>,
 ) {
-    render_group(ui, title, items.is_empty(), |ui| {
-        for path in items {
-            ui.row().w_fill().gap(4).items_center().children(|ui| {
-                let icon = crate::icons::glyph_for(ui, "file-text", ui.theme().font_size + 3.0);
-                let mut current: Option<String> = None;
-                let clicked = ui
-                    .sidebar_item(&mut current, Some((*path).clone()), basename(path))
-                    .icon(icon)
-                    .response()
-                    .clicked();
-                if clicked {
-                    actions.push(HomeAction::OpenFile((*path).clone()));
-                }
-                if open_path_button(ui).clicked() {
-                    let parent = crate::logic::home::parent_directory(path);
-                    actions.push(HomeAction::Navigate(parent));
-                }
-            });
+    let empty = items.is_empty();
+    render_group(ui, title, empty, |ui| {
+        for (index, path) in items.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            ui.row()
+                .w_fill()
+                .gap(4)
+                .items_center()
+                .pr(8)
+                .children(|ui| {
+                    let icon = crate::icons::glyph_for(ui, "file-text", ui.theme().font_size + 3.0);
+                    let mut current: Option<String> = None;
+                    let clicked = ui
+                        .sidebar_item(&mut current, Some((**path).clone()), basename(path))
+                        .icon(icon)
+                        .response()
+                        .clicked();
+                    if clicked {
+                        actions.push(HomeAction::OpenFile((**path).clone()));
+                    }
+                    if open_path_button(ui).clicked() {
+                        let parent = crate::logic::home::parent_directory(path);
+                        actions.push(HomeAction::Navigate(parent));
+                    }
+                });
         }
     });
 }

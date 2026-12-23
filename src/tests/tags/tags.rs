@@ -59,6 +59,41 @@ fn tags_create_list_assign_and_delete() {
 }
 
 #[test]
+fn usage_order_puts_frequent_first_then_recent() {
+    let store = SqliteTags::open_in_memory().unwrap();
+    let frequent = store.create_tag("常用", None).unwrap();
+    let older = store.create_tag("较早", None).unwrap();
+    let recent = store.create_tag("最近", None).unwrap();
+
+    // 常用标签挂到两个文件上，使用次数最多。
+    store
+        .set_tags("/tmp/1", std::slice::from_ref(&frequent.id))
+        .unwrap();
+    store
+        .set_tags("/tmp/2", std::slice::from_ref(&frequent.id))
+        .unwrap();
+    // 重复给同一个文件设置同一标签，不重复计次。
+    store
+        .set_tags("/tmp/1", std::slice::from_ref(&frequent.id))
+        .unwrap();
+    store
+        .set_tags("/tmp/3", std::slice::from_ref(&older.id))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store
+        .set_tags("/tmp/4", std::slice::from_ref(&recent.id))
+        .unwrap();
+
+    let names: Vec<_> = store
+        .list_tags_by_usage()
+        .unwrap()
+        .into_iter()
+        .map(|tag| tag.name)
+        .collect();
+    assert_eq!(names, vec!["常用", "最近", "较早"]);
+}
+
+#[test]
 fn ratings_round_trip_and_clear() {
     let store = SqliteTags::open_in_memory().unwrap();
     assert_eq!(store.rating_for("/tmp/a").unwrap(), 0);

@@ -308,3 +308,42 @@ fn move_into_own_subdirectory_fails_without_copying() {
     assert!(parent.join("a.txt").is_file());
     assert!(!child.join("folder").exists());
 }
+
+#[test]
+fn copy_directory_reports_progress_for_inner_files() {
+    use std::sync::Mutex;
+
+    struct Recording(Mutex<Vec<(u32, u32)>>);
+    impl contracts::OperationControl for Recording {
+        fn checkpoint(&self) -> Result<(), contracts::AppError> {
+            Ok(())
+        }
+        fn report_files(&self, done: u32, total: u32) {
+            self.0.lock().unwrap().push((done, total));
+        }
+    }
+
+    let root = TempDir::new("copy-dir-progress");
+    let src = root.path().join("album");
+    let sub = src.join("nested");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(src.join("a.txt"), "a").unwrap();
+    fs::write(src.join("b.txt"), "b").unwrap();
+    fs::write(sub.join("c.txt"), "c").unwrap();
+    let dst = root.path().join("dest");
+    fs::create_dir_all(&dst).unwrap();
+
+    let control = Recording(Mutex::new(Vec::new()));
+    let ops = FsOps::new();
+    ops.copy_with_control(
+        &[src.to_string_lossy().into_owned()],
+        &dst.to_string_lossy(),
+        ConflictAction::Replace,
+        &control,
+    )
+    .unwrap();
+    let reports = control.0.lock().unwrap();
+    assert_eq!(reports.first().copied(), Some((0, 3)));
+    assert_eq!(reports.last().copied(), Some((3, 3)));
+    assert_eq!(reports.len(), 4);
+}

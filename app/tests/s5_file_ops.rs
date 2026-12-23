@@ -6,7 +6,7 @@ use std::time::Duration;
 use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use finder_desktop::i18n::tr0;
-use finder_desktop::logic::path::{HOME_PATH, TRASH_PATH};
+use finder_desktop::logic::path::{tag_path, HOME_PATH, TRASH_PATH};
 use finder_desktop::logic::sidebar::{DEFAULT_WIDTH, SIDEBAR_GROUPS_KEY, SIDEBAR_PREFS_KEY};
 use finder_desktop::state::{FileAction, PaneAction};
 use finder_desktop::ui::FinderApp;
@@ -132,13 +132,15 @@ fn context_menu_copy_and_items() {
 
     harness.secondary_click(Role::Label, "a.txt");
     wait_for(&mut harness, "context menu", |harness| {
-        harness.find(Role::MenuItem, &tr0("ui.348")).is_some()
+        harness
+            .find(Role::MenuItem, &tr0("p2.contextOpen"))
+            .is_some()
     });
-    assert!(harness.find(Role::MenuItem, &tr0("ui.007")).is_some());
-    assert!(harness.find(Role::MenuItem, &tr0("ui.325")).is_some());
-    assert!(harness.find(Role::MenuItem, &tr0("ui.024")).is_some());
+    assert!(harness.find(Role::Button, &tr0("ui.007")).is_some());
+    assert!(harness.find(Role::Button, &tr0("ui.325")).is_some());
+    assert!(harness.find(Role::Button, &tr0("ui.024")).is_some());
 
-    harness.click(Role::MenuItem, &tr0("ui.348"));
+    harness.click(Role::Button, &tr0("ui.348"));
     wait_for(&mut harness, "clipboard copy", |harness| {
         harness.app.copied_paths()
             == vec![fixture.root.join("a.txt").to_string_lossy().into_owned()]
@@ -155,9 +157,9 @@ fn delete_confirm_and_cancel() {
     // 取消：文件仍在
     harness.secondary_click(Role::Label, "a.txt");
     wait_for(&mut harness, "context menu", |harness| {
-        harness.find(Role::MenuItem, &tr0("ui.024")).is_some()
+        harness.find(Role::Button, &tr0("ui.024")).is_some()
     });
-    harness.click(Role::MenuItem, &tr0("ui.024"));
+    harness.click(Role::Button, &tr0("ui.024"));
     wait_for(&mut harness, "confirm dialog", |harness| {
         harness.app.dialog_is_open()
     });
@@ -186,6 +188,99 @@ fn delete_confirm_and_cancel() {
     wait_for(&mut harness, "b.txt removed", |harness| {
         !b_path.exists() && harness.find(Role::Label, "b.txt").is_none()
     });
+}
+
+#[test]
+fn permanent_delete_shortcut_always_confirms_and_skips_trash() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-delete-permanent-shortcut");
+    let b_path = fixture.root.join("b.txt");
+    // 关掉普通删除确认框：永久删除快捷键仍必须弹永久删除确认框。
+    harness
+        .app
+        .debug_set_setting("confirm_before_trash", "false");
+
+    harness.click(Role::Label, "b.txt");
+    wait_for(&mut harness, "b.txt selected", |harness| {
+        harness
+            .app
+            .selected_paths()
+            .iter()
+            .any(|path| path == &b_path.to_string_lossy())
+    });
+    harness.shortcut(Shortcut::parse("cmd-shift-backspace").unwrap());
+    wait_for(&mut harness, "permanent delete confirm", |harness| {
+        harness.app.dialog_is_open() && harness.find(Role::Button, &tr0("ui.358")).is_some()
+    });
+    // 未确认不删除。
+    harness.key(Key::Escape);
+    wait_for(&mut harness, "dialog closed", |harness| {
+        !harness.app.dialog_is_open()
+    });
+    assert!(b_path.exists(), "cancelled permanent delete keeps the file");
+
+    // 确认后不经过废纸篓直接删除。
+    harness.shortcut(Shortcut::parse("cmd-shift-backspace").unwrap());
+    wait_for(&mut harness, "permanent delete confirm again", |harness| {
+        harness.app.dialog_is_open()
+    });
+    harness.click(Role::Button, &tr0("ui.358"));
+    wait_for(&mut harness, "b.txt deleted permanently", |_| {
+        !b_path.exists()
+    });
+    assert!(!b_path.exists());
+}
+
+#[test]
+fn confirm_before_trash_setting_controls_delete_confirmation() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-confirm-before-trash");
+    let a_path = fixture.root.join("a.txt");
+    let b_path = fixture.root.join("b.txt");
+
+    // 开启「移到废纸篓前确认」时：按删除弹出确认框，不直接删。
+    harness
+        .app
+        .debug_set_setting("confirm_before_trash", "true");
+    harness.click(Role::Label, "a.txt");
+    wait_for(&mut harness, "a.txt selected", |harness| {
+        harness
+            .app
+            .selected_paths()
+            .iter()
+            .any(|path| path == &a_path.to_string_lossy())
+    });
+    harness.shortcut(Shortcut::parse("cmd-backspace").unwrap());
+    wait_for(&mut harness, "trash confirm dialog opens", |harness| {
+        harness.app.dialog_is_open()
+    });
+    harness.key(Key::Escape);
+    wait_for(&mut harness, "trash confirm closed", |harness| {
+        !harness.app.dialog_is_open()
+    });
+    assert!(a_path.exists(), "cancelling confirm must keep file");
+
+    // 关闭「移到废纸篓前确认」时：即使旧错键 confirm_trash 为 true，按删除也不再弹确认框。
+    harness.app.debug_set_setting("confirm_trash", "true");
+    harness
+        .app
+        .debug_set_setting("confirm_before_trash", "false");
+    harness.click(Role::Label, "b.txt");
+    wait_for(&mut harness, "b.txt selected", |harness| {
+        harness
+            .app
+            .selected_paths()
+            .iter()
+            .any(|path| path == &b_path.to_string_lossy())
+    });
+    harness.shortcut(Shortcut::parse("cmd-backspace").unwrap());
+    for _ in 0..8 {
+        harness.frame();
+        assert!(
+            !harness.app.dialog_is_open(),
+            "confirm_before_trash=false must skip the trash confirmation dialog"
+        );
+    }
 }
 
 #[test]
@@ -220,9 +315,9 @@ fn rename_moves_file_and_selects_new_path() {
 
     harness.secondary_click(Role::Label, "a.txt");
     wait_for(&mut harness, "context menu", |harness| {
-        harness.find(Role::MenuItem, &tr0("ui.325")).is_some()
+        harness.find(Role::Button, &tr0("ui.325")).is_some()
     });
-    harness.click(Role::MenuItem, &tr0("ui.325"));
+    harness.click(Role::Button, &tr0("ui.325"));
     wait_for(&mut harness, "rename dialog", |harness| {
         harness.app.dialog_is_open()
     });
@@ -252,16 +347,16 @@ fn context_menu_entry_has_missing_items() {
 
     harness.secondary_click(Role::Label, "a.txt");
     wait_for(&mut harness, "context menu", |harness| {
-        harness.find(Role::MenuItem, &tr0("ui.348")).is_some()
+        harness
+            .find(Role::MenuItem, &tr0("p2.contextOpen"))
+            .is_some()
     });
-    // 旧前端有、之前缺的条目现在都在：Quick Look、打开方式、移动到…、复制路径、
-    // 复制文件引用、显示简介。
+    // 旧前端有、之前缺的条目现在都在：Quick Look、打开方式、移动到…、复制路径、简介。
     for key in [
         "p2.contextQuicklook",
         "ui.180",
         "ui.359",
         "ui.355",
-        "p2.contextPromise",
         "ui.357",
     ] {
         assert!(
@@ -269,6 +364,9 @@ fn context_menu_entry_has_missing_items() {
             "missing entry menu item: {key}"
         );
     }
+    // 与快捷行「拷贝」重复的拷贝文件引用已移除。
+    assert!(harness.find(Role::MenuItem, "Copy File").is_none());
+    assert!(harness.find(Role::Button, "Copy File").is_none());
 }
 
 #[test]
@@ -282,7 +380,7 @@ fn background_menu_has_new_submenu_and_refresh() {
     wait_for(&mut harness, "background menu", |harness| {
         harness.find(Role::MenuItem, &tr0("ui.344")).is_some()
     });
-    for key in ["ui.021", "ui.344", "ui.180", "ui.355"] {
+    for key in ["ui.021", "ui.344", "ui.180", "ui.584", "ui.355"] {
         assert!(
             harness.find(Role::MenuItem, &tr0(key)).is_some(),
             "missing background menu item: {key}"
@@ -369,7 +467,7 @@ fn context_menu_open_with_submenu_lists_system_entries() {
 
     harness.secondary_click(Role::Label, "a.txt");
     wait_for(&mut harness, "context menu", |harness| {
-        harness.find(Role::MenuItem, &tr0("ui.348")).is_some()
+        harness.find(Role::MenuItem, &tr0("ui.180")).is_some()
     });
     harness.click(Role::MenuItem, &tr0("ui.180"));
     wait_for(&mut harness, "open with submenu entries", |harness| {
@@ -381,9 +479,9 @@ fn context_menu_open_with_submenu_lists_system_entries() {
         let finder = tr0("ui.runtime.086");
         let terminal = tr0("ui.584");
         let other = tr0("ui.755");
-        // 首层菜单有置顶的「在 Finder 中显示」，子菜单里同名再来一项。
-        names.iter().filter(|name| **name == finder).count() >= 2
-            && names.contains(&terminal)
+        // 「在 Finder 中显示」「在终端中打开」只在首层菜单出现一次，子菜单不再重复。
+        names.iter().filter(|name| **name == finder).count() == 1
+            && names.iter().filter(|name| **name == terminal).count() == 1
             && names.contains(&other)
     });
 }
@@ -403,6 +501,31 @@ fn menu_item_order(harness: &Harness<FinderApp>) -> Vec<String> {
 }
 
 #[test]
+fn option_key_switches_open_with_to_always_open_with() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("s5-openwith-option");
+
+    harness.secondary_click(Role::Label, "a.txt");
+    wait_for(&mut harness, "context menu", |harness| {
+        harness.find(Role::MenuItem, &tr0("ui.180")).is_some()
+    });
+
+    // 按住 Option：右键「打开方式」改成「始终以此方式打开」。
+    harness.ctx.input.alt = true;
+    harness.frame();
+    wait_for(&mut harness, "always open with", |harness| {
+        harness.find(Role::MenuItem, &tr0("ui-756")).is_some()
+    });
+    assert!(harness.find(Role::MenuItem, &tr0("ui.180")).is_none());
+
+    harness.ctx.input.alt = false;
+    harness.frame();
+    wait_for(&mut harness, "open with returns", |harness| {
+        harness.find(Role::MenuItem, &tr0("ui.180")).is_some()
+    });
+}
+
+#[test]
 fn context_menu_entry_order_matches_original() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let fixture = Fixture::new("s5-context-order");
@@ -417,22 +540,27 @@ fn context_menu_entry_order_matches_original() {
     // 文件：顺序与原前端 entryMenuItems 一致。
     harness.secondary_click(Role::Label, "a.txt");
     wait_for(&mut harness, "file context menu", |harness| {
-        harness.find(Role::MenuItem, &tr0("ui.348")).is_some()
+        harness
+            .find(Role::MenuItem, &tr0("p2.contextOpen"))
+            .is_some()
     });
+    // 快捷行（重命名/拷贝/剪切/废纸篓）是纯图标按钮，不在菜单项序列里。
+    for label in ["Rename", "Copy", "Cut", "Move to Trash"] {
+        assert!(
+            harness.find(Role::Button, label).is_some(),
+            "missing quick action button: {label}"
+        );
+    }
     let file_items = menu_item_order(&harness);
     let expected_file = [
-        tr0("ui.325"),
-        tr0("ui.348"),
-        tr0("ui.007"),
-        tr0("ui.024"),
         tr0("p2.contextOpen"),
         tr0("p2.contextQuicklook"),
         tr0("ui.180"),
         tr0("ui.359"),
         tr0("context.send"),
         tr0("p2.contextStage"),
+        tr0("context.createShortcut"),
         tr0("ui.355"),
-        tr0("p2.contextPromise"),
         tr0("ui.runtime.086"),
         tr0("ui.584"),
         tr0("ui.322"),
@@ -441,7 +569,7 @@ fn context_menu_entry_order_matches_original() {
     ];
     assert_eq!(file_items, expected_file, "file context menu order");
     // 分组之间有分隔线：相邻菜单项间距超过普通行距（约 30）的位置应当恰好出现在
-    // 快捷操作之后、打开方式之后、复制路径之前、打开方式首层项之前、简介之前。
+    // 打开方式之后、投送之后、复制路径之后、简介之前。
     let mut spans: Vec<(f32, f32)> = harness
         .all(Role::MenuItem)
         .into_iter()
@@ -459,27 +587,24 @@ fn context_menu_entry_order_matches_original() {
         .filter(|(_, gap)| **gap > normal + 3.0)
         .map(|(index, _)| index)
         .collect();
-    // 分隔线在：移到废纸篓后、打开方式一组之后、投送之后、拷贝文件引用后、评分之后。
-    assert_eq!(separated, vec![3, 6, 9, 11, 15], "gaps: {gaps:?}");
+    // 分隔线在：打开方式一组之后、投送之后、复制路径之后、评分之后。
+    assert_eq!(separated, vec![2, 5, 7, 11], "gaps: {gaps:?}");
     harness.key(Key::Escape);
     harness.frame();
 
-    // 文件夹：没有快速查看/拷贝文件引用，多出固定项；置顶打开方式仍在标签前、简介在最后。
+    // 文件夹：没有快速查看，多出固定项；置顶打开方式仍在标签前、简介在最后。
     harness.secondary_click(Role::Label, "Docs");
     wait_for(&mut harness, "folder context menu", |harness| {
         harness.find(Role::MenuItem, &tr0("ui.356")).is_some()
     });
     let folder_items = menu_item_order(&harness);
     let expected_folder = [
-        tr0("ui.325"),
-        tr0("ui.348"),
-        tr0("ui.007"),
-        tr0("ui.024"),
         tr0("p2.contextOpen"),
         tr0("ui.180"),
         tr0("ui.359"),
         tr0("context.send"),
         tr0("p2.contextStage"),
+        tr0("context.createShortcut"),
         tr0("ui.355"),
         tr0("ui.runtime.086"),
         tr0("ui.584"),
@@ -492,44 +617,78 @@ fn context_menu_entry_order_matches_original() {
 }
 
 #[test]
-fn context_menu_copy_file_promises_dispatches_to_bridge() {
+fn context_menu_stays_open_after_right_click_on_name() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let fixture = Fixture::new("s5-promise-dispatch");
-    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
-    let record = fixture.db_root.join("bridge-args.txt");
-    let helper = fixture.db_root.join("fake-bridge.sh");
-    let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-        record.to_string_lossy()
-    );
-    std::fs::write(&helper, script).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    std::env::set_var("FINDER_RUST_BRIDGE_HELPER", &helper);
-    let app = FinderApp::with_language(Some("en"));
-    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
-    harness
-        .ctx
-        .set_keymap(finder_desktop::shortcuts::build_keymap());
-    wait_for(&mut harness, "home listing", |harness| {
-        harness.find(Role::Label, "a.txt").is_some()
-    });
+    let (_fixture, mut harness) = setup("s5-context-stays-open");
 
     harness.secondary_click(Role::Label, "a.txt");
-    wait_for(&mut harness, "context menu promise entry", |harness| {
+    wait_for(&mut harness, "context menu", |harness| {
         harness
-            .find(Role::MenuItem, &tr0("p2.contextPromise"))
+            .find(Role::MenuItem, &tr0("p2.contextOpen"))
             .is_some()
     });
-    harness.click(Role::MenuItem, &tr0("p2.contextPromise"));
-    let expected = fixture.root.join("a.txt").to_string_lossy().into_owned();
-    wait_for(&mut harness, "bridge promise call", |_| {
-        std::fs::read_to_string(&record).is_ok_and(|text| {
-            let lines: Vec<&str> = text.lines().collect();
-            lines.first() == Some(&"promise") && lines.iter().any(|line| *line == expected)
-        })
+    // 右键落在文件名（行内子控件）上，菜单也要在后续帧保持打开。
+    for _ in 0..3 {
+        harness.frame();
+    }
+    assert!(harness
+        .find(Role::MenuItem, &tr0("p2.contextOpen"))
+        .is_some());
+}
+
+#[test]
+fn context_menu_create_shortcut_makes_symlink() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-create-shortcut");
+
+    harness.secondary_click(Role::Label, "a.txt");
+    wait_for(&mut harness, "context menu", |harness| {
+        harness
+            .find(Role::MenuItem, &tr0("context.createShortcut"))
+            .is_some()
+    });
+    harness.click(Role::MenuItem, &tr0("context.createShortcut"));
+    let link = fixture.root.join("a.txt Shortcut");
+    wait_for(&mut harness, "symlink created", |_| {
+        link.symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    });
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        fixture.root.join("a.txt")
+    );
+}
+
+#[test]
+fn context_menu_quick_row_buttons_close_menu_and_dispatch() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-quick-row");
+
+    harness.secondary_click(Role::Label, "a.txt");
+    wait_for(&mut harness, "context menu", |harness| {
+        harness
+            .find(Role::MenuItem, &tr0("p2.contextOpen"))
+            .is_some()
+    });
+    // 快捷行四个按钮都在，且菜单里不再有拷贝文件引用。
+    for key in ["ui.325", "ui.348", "ui.007", "ui.024"] {
+        assert!(
+            harness.find(Role::Button, &tr0(key)).is_some(),
+            "missing quick action button: {key}"
+        );
+    }
+    assert!(harness.find(Role::MenuItem, "Copy File").is_none());
+
+    harness.click(Role::Button, &tr0("ui.348"));
+    wait_for(&mut harness, "clipboard copy", |harness| {
+        harness.app.copied_paths()
+            == vec![fixture.root.join("a.txt").to_string_lossy().into_owned()]
+    });
+    // 点击图标按钮后菜单应当关闭。
+    wait_for(&mut harness, "menu closed", |harness| {
+        harness
+            .find(Role::MenuItem, &tr0("p2.contextOpen"))
+            .is_none()
     });
 }
 
@@ -654,6 +813,10 @@ fn sidebar_shows_volumes_clouds_tags_and_custom_groups() {
     harness.click(Role::Link, &workbench);
     let root_volume = tr0("sidebar.rootVolume");
     let icloud = tr0("ui.760");
+    // Macintosh HD 固定显示：即便旧设置关掉也一样在侧栏。
+    harness
+        .app
+        .debug_set_setting("sidebar_show_macintosh_hd", "false");
     wait_for(
         &mut harness,
         "volumes clouds and tags in sidebar",
@@ -735,7 +898,7 @@ fn sidebar_width_drag_persists() {
 }
 
 #[test]
-fn sidebar_tag_click_filters_home_collection() {
+fn sidebar_tag_click_opens_tag_location_with_pane_layout() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let fixture = Fixture::new("s5-sidebar-tag-filter");
     let a_path = fixture.root.join("a.txt");
@@ -774,15 +937,74 @@ fn sidebar_tag_click_filters_home_collection() {
             && harness.find(Role::Link, "Work").is_some()
             && harness.find(Role::Link, "Personal").is_some()
     });
+    // 切到图标网格，验证标签位置沿用当前窗格布局。
+    harness.click(Role::RadioButton, "Icon grid");
+    wait_for(&mut harness, "grid view", |harness| {
+        harness.app.view_mode() == finder_desktop::logic::session::ViewMode::Grid
+    });
 
-    // 点侧栏标签 Work：记录选中的标签并留在主页路径（主页已改为最近使用，不再展示收藏集合）。
+    // 点侧栏标签 Work：进入该标签的虚拟位置，只列出带该标签的文件。
     harness.click(Role::Link, "Work");
-    wait_for(&mut harness, "work tag selected", |harness| {
-        harness.app.home_collection_key() == work.id && harness.app.current_path() == HOME_PATH
+    wait_for(&mut harness, "work tag location", |harness| {
+        harness.app.current_path() == tag_path(&work.id)
+            && harness.find(Role::Label, "a.txt").is_some()
+            && harness.find(Role::Label, "b.txt").is_none()
     });
-    // 点侧栏标签 Personal：选中标签切换为 Personal。
+    assert_eq!(
+        harness.app.view_mode(),
+        finder_desktop::logic::session::ViewMode::Grid
+    );
+
+    // 点侧栏标签 Personal：切到另一个标签位置。
     harness.click(Role::Link, "Personal");
-    wait_for(&mut harness, "personal tag selected", |harness| {
-        harness.app.home_collection_key() == personal.id
+    wait_for(&mut harness, "personal tag location", |harness| {
+        harness.app.current_path() == tag_path(&personal.id)
+            && harness.find(Role::Label, "b.txt").is_some()
+            && harness.find(Role::Label, "a.txt").is_none()
     });
+
+    // 后退回到 Work，前进回到 Personal，向上一级回到工作台。
+    harness.click(Role::Button, "Back");
+    wait_for(&mut harness, "back to work tag", |harness| {
+        harness.app.current_path() == tag_path(&work.id)
+            && harness.find(Role::Label, "a.txt").is_some()
+    });
+    harness.click(Role::Button, "Forward");
+    wait_for(&mut harness, "forward to personal tag", |harness| {
+        harness.app.current_path() == tag_path(&personal.id)
+    });
+    harness.shortcut(Shortcut::parse("cmd-up").unwrap());
+    wait_for(&mut harness, "up from tag to home", |harness| {
+        harness.app.current_path() == HOME_PATH
+    });
+}
+
+#[test]
+fn context_menu_right_click_anywhere_in_grid_cell_targets_entry() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("s5-grid-probe");
+    harness.click(Role::RadioButton, "Icon grid");
+    wait_for(&mut harness, "grid view", |harness| {
+        harness.app.view_mode() == finder_desktop::logic::session::ViewMode::Grid
+    });
+    let label = harness.get(Role::Label, "a.txt").rect();
+    // 图标外框上半部分（缩略图/通用图标所在区域）与左上角留白都算这个图标。
+    let points = [
+        (label.x + label.w * 0.5, label.y - 24.0),
+        (label.x - 1.0, label.y - 45.0),
+    ];
+    for at in points {
+        harness.secondary_click_at(at);
+        wait_for(&mut harness, "grid cell context menu", |harness| {
+            harness
+                .find(Role::MenuItem, &tr0("p2.contextOpen"))
+                .is_some()
+        });
+        harness.key(Key::Escape);
+        wait_for(&mut harness, "menu closed", |harness| {
+            harness
+                .find(Role::MenuItem, &tr0("p2.contextOpen"))
+                .is_none()
+        });
+    }
 }

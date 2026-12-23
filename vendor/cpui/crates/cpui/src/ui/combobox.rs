@@ -587,7 +587,7 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
             }
             let mut text = ui.text_input(&mut state.query).bare().w_fill();
             text = match size {
-                Size::Small => text.small(),
+                Size::Tiny | Size::Small => text.small(),
                 Size::Medium => text,
                 Size::Large => text.large(),
             };

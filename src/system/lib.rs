@@ -8,6 +8,7 @@ use contracts::{
     PhotoService, PlatformBridge,
 };
 
+pub mod disk;
 pub mod sandbox;
 pub mod vision;
 
@@ -216,10 +217,17 @@ fn is_internal_system_mount(mount: &str) -> bool {
 
 impl DiskService for SystemManager {
     fn list_disks(&self) -> Result<Vec<DiskInfo>, AppError> {
-        let df = run(Command::new("/bin/df").args(["-kP"]))?;
+        let rows = match disk::list_mounts() {
+            Some(entries) => entries
+                .into_iter()
+                .map(|m| (m.device, m.mount, m.total, m.avail))
+                .filter(|(_, mount, _, _)| mount.starts_with('/'))
+                .collect::<Vec<_>>(),
+            None => parse_df_k(&run(Command::new("/bin/df").args(["-kP"]))?),
+        };
         let mut disks = Vec::new();
         let mut active_keys: HashSet<(String, String)> = HashSet::new();
-        for (device, mount, total, avail) in parse_df_k(&df) {
+        for (device, mount, total, avail) in rows {
             if device == "devfs"
                 || device == "map"
                 || device == "autofs"
@@ -259,7 +267,17 @@ impl DiskService for SystemManager {
                         .unwrap_or_else(|| mount.clone())
                 }
             });
-            let free = avail;
+            // 容量口径统一到系统「储存空间」：优先原生 URLResourceValues 的
+            // 总容量与重要用途可用空间（含 APFS 可清除空间）；取不到再退回 `df`。
+            let capacity = disk::read_capacity(&mount);
+            let total = capacity
+                .map(|c| c.total)
+                .filter(|t| *t > 0)
+                .unwrap_or(total);
+            let free = capacity
+                .map(|c| c.available())
+                .filter(|a| *a > 0)
+                .unwrap_or(avail);
             let used_percent = if total > 0 {
                 ((total.saturating_sub(free)) as f64 * 100.0 / total as f64).clamp(0.0, 100.0)
             } else {

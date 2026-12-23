@@ -241,3 +241,42 @@ fn a_keyed_value_keeps_focus_when_an_earlier_item_disappears() {
     harness.key(Key::Enter);
     assert_eq!(harness.app.opened, Some(2));
 }
+
+struct FixedLabels {
+    panel_width: f32,
+}
+
+impl App for FixedLabels {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.column().w(self.panel_width).children(|ui| {
+            ui.description_list().fixed_labels().children(|list| {
+                list.item("Status").text("Shipped");
+                list.item("Requested delivery date").selectable_text(LONG_TOKEN);
+            })
+        });
+    }
+}
+
+#[test]
+fn fixed_labels_keep_one_line_and_a_stable_column_when_values_are_long() {
+    let mut harness = window(FixedLabels { panel_width: 400.0 });
+    for width in [400.0, 260.0] {
+        harness.app.panel_width = width;
+        harness.frame();
+        let terms = harness.all(Role::Term);
+        let definitions = harness.all(Role::Definition);
+        assert_eq!((terms.len(), definitions.len()), (2, 2));
+        let (status, label) = (terms[0].rect(), terms[1].rect());
+        let (shipped, path) = (definitions[0].rect(), definitions[1].rect());
+        assert_eq!(
+            label.h, status.h,
+            "the label wrapped at {width}px: {label:?}"
+        );
+        assert!((path.y - label.y).abs() < 1.0);
+        assert!(shipped.x > label.right() && path.x == shipped.x);
+        assert!(path.h > status.h, "the value did not wrap at {width}px");
+        assert!(path.right() <= width && label.right() <= width);
+    }
+    let value = harness.get(Role::Definition, LONG_TOKEN).rect();
+    assert!(value.h > 0.0);
+}

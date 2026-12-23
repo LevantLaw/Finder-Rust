@@ -217,6 +217,67 @@ pub fn pane_layout_def(layout: PaneLayout) -> PaneLayoutDef {
     }
 }
 
+/// 窗格网格里用户拖出来的尺寸：所属布局、每列宽度，以及每列内部的行高，单位是逻辑像素。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaneSizes {
+    pub layout: Option<PaneLayout>,
+    pub columns: Vec<f32>,
+    pub rows: Vec<Vec<f32>>,
+}
+
+impl PaneSizes {
+    /// 让尺寸对上当前布局模板；布局或形状不符（切换过布局或首次渲染）时按权重与窗口大小重算默认值。
+    pub fn fit(&mut self, layout: PaneLayout, def: &PaneLayoutDef, width: f32, height: f32) {
+        let count = def.columns as usize;
+        let mut per_column = vec![0usize; count];
+        for slot in &def.slots {
+            per_column[slot.col as usize] += 1;
+        }
+        let same_layout = self.layout == Some(layout);
+        let shaped = same_layout
+            && self.columns.len() == count
+            && self.rows.len() == count
+            && self
+                .rows
+                .iter()
+                .zip(&per_column)
+                .all(|(row, &slots)| row.len() == slots.max(1))
+            && self
+                .columns
+                .iter()
+                .chain(self.rows.iter().flatten())
+                .all(|size| *size > 0.0);
+        if shaped {
+            return;
+        }
+        let weights: Vec<f32> = (0..count)
+            .map(|col| {
+                def.column_weights
+                    .as_ref()
+                    .and_then(|weights| weights.get(col))
+                    .copied()
+                    .unwrap_or(1) as f32
+            })
+            .collect();
+        let total: f32 = weights.iter().sum::<f32>().max(1.0);
+        // 侧栏、外框与顶部工具栏先按估计值扣掉，`resizable` 会按真实尺寸再钳制。
+        let usable_width = (width - 200.0).max(240.0);
+        self.layout = Some(layout);
+        self.columns = weights
+            .iter()
+            .map(|weight| usable_width * weight / total)
+            .collect();
+        let usable_height = (height - 160.0).max(200.0);
+        self.rows = per_column
+            .iter()
+            .map(|&slots| {
+                let rows = slots.max(1);
+                vec![usable_height / rows as f32; rows]
+            })
+            .collect();
+    }
+}
+
 /// 按「左>右、上>下」给当前窗格排序后取前 count 个下标；同位置按原索引。
 pub fn kept_pane_indices(layout: PaneLayout, count: usize) -> Vec<usize> {
     let slots = pane_layout_def(layout).slots;
@@ -363,6 +424,78 @@ mod tests {
             vec![0, 1]
         );
         assert_eq!(kept_pane_indices(PaneLayout::Single, 1), vec![0]);
+    }
+
+    #[test]
+    fn pane_sizes_fit_rebuilds_defaults_and_keeps_user_sizes() {
+        let def = pane_layout_def(PaneLayout::MainLeftTwoRowsRight);
+        let mut sizes = PaneSizes::default();
+        sizes.fit(PaneLayout::MainLeftTwoRowsRight, &def, 1200.0, 800.0);
+        assert_eq!(sizes.layout, Some(PaneLayout::MainLeftTwoRowsRight));
+        assert_eq!(sizes.columns.len(), 2);
+        assert_eq!(sizes.rows.len(), 2);
+        // 左列跨两行，右列两行。
+        assert_eq!(sizes.rows[0].len(), 1);
+        assert_eq!(sizes.rows[1].len(), 2);
+        assert!(sizes.columns[0] > sizes.columns[1]);
+        assert_eq!(sizes.rows[1][0], sizes.rows[1][1]);
+
+        let kept = sizes.clone();
+        sizes.fit(PaneLayout::MainLeftTwoRowsRight, &def, 400.0, 300.0);
+        assert_eq!(sizes, kept, "同一布局且形状没变时保留用户拖动过的尺寸");
+
+        // 换到列形状不同的布局后按新模板重算。
+        let grid = pane_layout_def(PaneLayout::FourGrid);
+        sizes.fit(PaneLayout::FourGrid, &grid, 1200.0, 800.0);
+        assert_eq!(sizes.layout, Some(PaneLayout::FourGrid));
+        assert_eq!(sizes.columns.len(), 2);
+        assert_eq!(sizes.rows, vec![vec![320.0; 2]; 2]);
+    }
+
+    #[test]
+    fn pane_sizes_fit_recomputes_on_mirrored_layout_switch() {
+        let mut sizes = PaneSizes::default();
+        let left_main = pane_layout_def(PaneLayout::MainLeftTwoRowsRight);
+        let right_main = pane_layout_def(PaneLayout::MainRightTwoRowsLeft);
+        sizes.fit(PaneLayout::MainLeftTwoRowsRight, &left_main, 1200.0, 800.0);
+        assert!(sizes.columns[0] > sizes.columns[1]);
+
+        // 切换到镜像布局，即使手动把列宽改成旧形状也要按新布局权重重算，主列落在右侧。
+        sizes.fit(PaneLayout::MainRightTwoRowsLeft, &right_main, 1200.0, 800.0);
+        assert_eq!(sizes.layout, Some(PaneLayout::MainRightTwoRowsLeft));
+        assert!(
+            sizes.columns[1] > sizes.columns[0],
+            "MainRightTwoRowsLeft should put wider main column on the right: {:?}",
+            sizes.columns
+        );
+
+        // 即使两个布局形状向量完全相同（如预设列宽被人工塞进同形状的不同布局），
+        // 布局标识变更也会触发重算。
+        let mut same_shape = PaneSizes {
+            layout: Some(PaneLayout::MainLeftTwoRowsRight),
+            columns: vec![700.0, 300.0],
+            rows: vec![vec![320.0, 320.0], vec![640.0]],
+        };
+        same_shape.fit(PaneLayout::MainRightTwoRowsLeft, &right_main, 1200.0, 800.0);
+        assert!(same_shape.columns[1] > same_shape.columns[0]);
+
+        // 三行镜像布局同样按新布局重算。
+        let left_three = pane_layout_def(PaneLayout::MainLeftThreeRowsRight);
+        let right_three = pane_layout_def(PaneLayout::MainRightThreeRowsLeft);
+        sizes.fit(
+            PaneLayout::MainLeftThreeRowsRight,
+            &left_three,
+            1200.0,
+            800.0,
+        );
+        assert!(sizes.columns[0] > sizes.columns[1]);
+        sizes.fit(
+            PaneLayout::MainRightThreeRowsLeft,
+            &right_three,
+            1200.0,
+            800.0,
+        );
+        assert!(sizes.columns[1] > sizes.columns[0]);
     }
 
     #[test]

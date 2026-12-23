@@ -40,6 +40,9 @@ pub struct OpReport {
 /// 长文件操作的检查点：在复制/移动的每个文件、目录之间调用，用于暂停、继续与取消。
 pub trait OperationControl: Send + Sync {
     fn checkpoint(&self) -> Result<(), AppError>;
+
+    /// 复制或移动目录时报告内部文件进度：`done` 为已处理文件数，`total` 为文件总数（未知为 0）。
+    fn report_files(&self, _done: u32, _total: u32) {}
 }
 
 /// 不做任何暂停或取消检查的控制点。

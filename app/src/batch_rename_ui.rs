@@ -626,12 +626,13 @@ pub fn render(ui: &mut Ui<'_>, key: &str, dialog: &mut ActiveDialog) -> BatchOut
             });
 
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                     outcome.cancel = true;
                 }
                 let can_execute = preview.as_ref().is_some_and(|plan| plan.can_execute);
                 if ui
                     .button(tr0("batchRename.execute"))
+                    .small()
                     .primary()
                     .disabled(!can_execute)
                     .clicked()

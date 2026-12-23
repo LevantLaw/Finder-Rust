@@ -1247,6 +1247,9 @@ impl<'u, 'a> Container<'u, 'a> {
                 if respond || states {
                     let live = !disabled;
                     response.hovered = live && ui.within(id, widgets, ui.ctx.hovered());
+                    // 容器整块区域都算右键目标：右键落在子控件（图标、缩略图、文件名）上时，
+                    // 容器本身也要收到，否则只有点在容器空白处才认。
+                    response.secondary_clicked = live && ui.within(id, widgets, ui.ctx.secondary);
                     let pressed = ui.ctx.active.or(ui.ctx.touched);
                     response.pressed = live && ui.within(id, widgets, pressed);
                 }

@@ -7,6 +7,7 @@ pub mod services;
 pub mod settings_system;
 pub mod shell_args;
 
+pub use fs_core::stats::{FolderStats, FolderStatsCache};
 pub use services::{
     application_path_for_bundle_id, applications_for_extension_json,
     applications_for_extensions_json, default_search_db_path, default_tags_db_path,

@@ -1,4 +1,4 @@
-//! S6b 集成测试：搜索浮层的流式结果、防抖丢弃、方向键与回车、Escape 取消、全局索引与空状态。
+//! S6b 集成测试：搜索浮层的流式结果、防抖丢弃、方向键与回车、Escape 取消与空状态。
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
-use finder_desktop::i18n::{tr, tr0};
-use finder_desktop::logic::search_model::SearchScope;
+use finder_desktop::i18n::tr0;
 use finder_desktop::state::AppEvent;
 use finder_desktop::ui::FinderApp;
 
@@ -117,7 +116,6 @@ fn search_streams_hits_for_query() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (_fixture, mut harness) = setup("s6b-hits");
     search_for(&mut harness, "ext:txt");
-    assert_eq!(harness.app.search_scope(), SearchScope::Current);
     // 结果只包含 txt 文件（两个）。
     for _ in 0..40 {
         harness.frame();
@@ -201,31 +199,35 @@ fn escape_closes_and_cancels() {
 }
 
 #[test]
-fn active_hit_preview_shows_on_right_side() {
+fn overlay_has_no_preview_and_filters_are_collapsible() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (_fixture, mut harness) = setup("s6b-preview");
+    let (_fixture, mut harness) = setup("s6b-layout");
     search_for(&mut harness, "alpha");
-    // 活动命中 alpha.txt 的预览内容出现在右侧预览列。
-    wait_for(&mut harness, "search preview text", |harness| {
-        harness.find(Role::Label, "hello world").is_some()
-    });
-    assert!(harness
-        .app
-        .search_preview_target()
-        .is_some_and(|path| path.ends_with("alpha.txt")));
-    let preview = harness.get(Role::Label, "hello world");
-    let preview_rect = preview.rect();
-    // 列表里的命中名称在左侧，预览列在它的右边。
-    let hits = harness.all(Role::Label);
-    let list_left = hits
-        .iter()
-        .filter(|element| element.name() != Some("hello world"))
-        .map(|element| element.rect())
-        .filter(|rect| rect.x < preview_rect.x)
-        .count();
+    // 浮层不再有右侧预览列：命中文件的内容不会作为预览文字出现。
+    harness.advance(Duration::from_millis(400));
+    harness.frame();
     assert!(
-        list_left > 0,
-        "preview column should sit right of the result list"
+        harness.find(Role::Label, "hello world").is_none(),
+        "overlay preview column should be gone"
+    );
+    // 五个过滤开关收在折叠的「筛选」区里：默认不显示复选框，展开后才出现。
+    let filter = tr0("search.option.pinyin");
+    assert!(harness.find(Role::CheckBox, &filter).is_none());
+    let filters_title = tr0("search.filters");
+    wait_for(&mut harness, "filters section", |harness| {
+        harness.find(Role::Button, &filters_title).is_some()
+    });
+    harness.click(Role::Button, &filters_title);
+    wait_for(&mut harness, "filters expanded", |harness| {
+        harness.find(Role::CheckBox, &filter).is_some()
+    });
+    // 输入框独占一行，宽度撑满对话框内容区。
+    let inputs = harness.all(Role::TextInput);
+    assert_eq!(inputs.len(), 1, "one search input");
+    let input = inputs[0].rect();
+    assert!(
+        input.w > 300.0,
+        "search input should span the dialog: {input:?}"
     );
 }
 
@@ -286,7 +288,7 @@ fn stale_tail_event_does_not_overwrite_hits() {
 }
 
 #[test]
-fn has_more_and_scanning_render_in_status() {
+fn has_more_renders_truncation_hint() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (_fixture, mut harness) = setup("s6b-status");
     search_for(&mut harness, "alpha");
@@ -294,7 +296,7 @@ fn has_more_and_scanning_render_in_status() {
         harness.app.search_request_id().is_empty()
     });
     let op_id = harness.app.debug_search_op_id();
-    // 模拟一个仍在进行的请求，注入扫描中且还有更多结果的快照。
+    // 模拟一个仍在进行的请求，注入还有更多结果的快照。
     harness.app.debug_set_search_request_id("search-status");
     harness.app.debug_send_event(AppEvent::SearchUpdated {
         op_id,
@@ -315,84 +317,7 @@ fn has_more_and_scanning_render_in_status() {
         },
     });
     harness.frame();
-    let expected = format!(
-        "{} · /one, /two · {}",
-        tr("p2.searchIndexed", &["12".to_owned()]),
-        tr0("search.scanning")
-    );
-    assert!(
-        harness.find(Role::Label, &expected).is_some(),
-        "status line should join roots with comma+space"
-    );
     assert!(harness.find(Role::Label, &tr0("search.hasMore")).is_some());
-}
-
-#[test]
-fn global_scope_indexes_and_reports_status() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let fixture = Fixture::new("s6b-global");
-    std::fs::write(fixture.root.join("alpha.txt"), b"hello world").unwrap();
-    std::fs::write(fixture.root.join("beta.txt"), b"second file").unwrap();
-    // 额外的自定义全局目录，用来确认 `index_directory` 也覆盖它。
-    let custom_root = std::env::temp_dir().join(format!(
-        "finder-search-s6b-global-custom-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&custom_root);
-    std::fs::create_dir_all(&custom_root).unwrap();
-    std::fs::write(custom_root.join("custom.txt"), b"custom").unwrap();
-    {
-        let services = app_services::FinderServices::new();
-        services
-            .set_setting(
-                "global_search_custom_folders".into(),
-                custom_root.to_string_lossy().to_string(),
-            )
-            .unwrap();
-    }
-    let app = FinderApp::with_language(Some("en"));
-    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
-    harness
-        .ctx
-        .set_keymap(finder_desktop::shortcuts::build_keymap());
-    wait_for(&mut harness, "home listing", |harness| {
-        harness.find(Role::Label, "alpha.txt").is_some()
-    });
-    harness.shortcut(Shortcut::parse("cmd-k").unwrap());
-    harness.frame();
-    assert!(harness.app.search_is_open());
-    assert_eq!(harness.app.search_scope(), SearchScope::Global);
-    // 全局范围会对当前目录与自定义目录建立索引，状态里出现索引数量、两个根目录与扫描结束。
-    wait_for(&mut harness, "index status", |harness| {
-        harness.app.search_status().is_some_and(|status| {
-            status.indexed >= 3 && !status.scanning && status.roots.len() >= 2
-        })
-    });
-    let status = harness.app.search_status().unwrap().clone();
-    let custom = custom_root.to_string_lossy().to_string();
-    assert!(
-        status.roots.iter().any(|root| root == &custom),
-        "custom folder should be indexed, roots: {:?}",
-        status.roots
-    );
-    // 状态行显示索引数量与根目录文字。
-    let expected = format!(
-        "{} · {}",
-        tr("p2.searchIndexed", &[status.indexed.to_string()]),
-        status.roots.join(", ")
-    );
-    harness.frame();
-    assert!(
-        harness.find(Role::Label, &expected).is_some(),
-        "status line should show indexed count and roots"
-    );
-    // 输入查询后应有结果。
-    harness.type_text("ext:txt");
-    harness.advance(Duration::from_millis(150));
-    wait_for(&mut harness, "global results", |harness| {
-        harness.app.search_hit_count() > 0
-    });
-    let _ = std::fs::remove_dir_all(&custom_root);
 }
 
 #[test]
@@ -415,9 +340,6 @@ fn empty_query_shows_hint_blank_results() {
     // 等待一次非空但无命中的结果落地（loading 结束）。
     for _ in 0..100 {
         harness.frame();
-        if !harness.app.search_indexing() && harness.app.search_status().is_some() {
-            // 状态已就绪；再给流式结果几帧。
-        }
         std::thread::sleep(Duration::from_millis(20));
         if harness.find(Role::Label, &tr0("search.empty")).is_some() {
             return;

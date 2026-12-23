@@ -221,6 +221,42 @@ fn info_panel_shows_entry_fields() {
 }
 
 #[test]
+fn info_panel_open_keeps_file_context_menu() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("s6-info-context-menu");
+
+    // 按用户实际路径先用右键「Get info」打开面板，再右键另一个文件。
+    harness.secondary_click(Role::Label, "a.txt");
+    wait_for(&mut harness, "Get info entry", |harness| {
+        harness.find(Role::MenuItem, &tr0("ui.357")).is_some()
+    });
+    harness.click(Role::MenuItem, &tr0("ui.357"));
+    wait_for(&mut harness, "info panel opens", |harness| {
+        harness.app.side_panel_visible() && harness.app.side_panel_mode() == Some(PanelMode::Info)
+    });
+    // 面板打开后，选中的文件名在窗格和面板各出现一次；取屏幕最左侧的窗格行。
+    let row = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter(|element| element.name() == Some("b.txt"))
+        .min_by(|left, right| left.rect().x.total_cmp(&right.rect().x))
+        .expect("file row")
+        .rect();
+    harness.secondary_click_at((row.x + row.w * 0.5, row.y + row.h * 0.5));
+    harness.frame();
+    harness.frame();
+
+    assert!(
+        harness.find(Role::MenuItem, &tr0("ui.357")).is_some(),
+        "Get info missing from context menu with info panel open"
+    );
+    assert!(
+        harness.find(Role::MenuItem, &tr0("ui.180")).is_some(),
+        "Open with missing from context menu with info panel open"
+    );
+}
+
+#[test]
 fn info_panel_multi_select_summary() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (fixture, mut harness) = setup("s6-info-multi");
@@ -440,6 +476,14 @@ fn open_preview_for(harness: &mut Harness<FinderApp>, name: &str) {
     });
 }
 
+/// 标签下拉里每个已选标签的清除按钮，无障碍描述就是标签名。
+fn chip_close(harness: &Harness<FinderApp>, tag: &str) -> Option<cpui_test::Element> {
+    harness
+        .all(Role::Button)
+        .into_iter()
+        .find(|element| element.node.description() == Some(tag))
+}
+
 #[test]
 fn info_panel_tags_and_rating_render() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -455,9 +499,9 @@ fn info_panel_tags_and_rating_render() {
     open_info_for(&mut harness, "a.txt");
     // 标签与评分各自走 UiSlot::InfoTags 槽位，后台结果应渲染到面板。
     wait_for(&mut harness, "tag badge and star rating", |harness| {
-        harness.find(Role::Label, "Work").is_some()
-            && harness.app.info_tags() == vec!["Work".to_owned()]
+        harness.app.info_tags() == vec!["Work".to_owned()]
             && harness.app.info_rating() == 3
+            && chip_close(harness, "Work").is_some()
     });
     let stars: Vec<_> = harness
         .all(Role::Button)
@@ -475,17 +519,10 @@ fn info_panel_tags_and_rating_render() {
         Some(Toggled::False),
         "4th star not pressed"
     );
-    // 删除入口存在：每个标签带一个关闭按钮。
-    let closers: Vec<_> = harness
-        .all(Role::Button)
-        .into_iter()
-        .filter(|element| element.name() == Some(tr0("info-close").as_str()))
-        .collect();
+    // 删除入口存在：每个标签带一个清除按钮，按钮的描述就是标签名。
     assert!(
-        closers
-            .iter()
-            .any(|element| element.node.description() == Some("Work")),
-        "tag badge should expose a close button described by the tag name"
+        chip_close(&harness, "Work").is_some(),
+        "tag chip should expose a clear button described by the tag name"
     );
 }
 
@@ -499,22 +536,22 @@ fn info_panel_tag_add_refreshes_and_delete_writes_back() {
     open_info_for(&mut harness, "a.txt");
     let placeholder = tr0("ui-582");
     wait_for(&mut harness, "tag input", |harness| {
-        harness.find(Role::TextInput, &placeholder).is_some()
+        harness.find(Role::ComboBox, &placeholder).is_some()
     });
-    harness.click(Role::TextInput, &placeholder);
+    harness.click(Role::ComboBox, &placeholder);
     harness.type_text("Urgent");
     harness.key(Key::Enter);
     // 写入后应重新读取标签；界面出现徽章。
     wait_for(&mut harness, "added tag rendered", |harness| {
         harness.app.info_tags() == vec!["Urgent".to_owned()]
-            && harness.find(Role::Label, "Urgent").is_some()
+            && chip_close(harness, "Urgent").is_some()
     });
     let stored = services.tags_for(path.clone()).unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].name, "Urgent");
 
     // 连续添加第二个标签：提交基于最新的 info.tags，不能覆盖掉第一个。
-    harness.click(Role::TextInput, &placeholder);
+    harness.click(Role::ComboBox, &placeholder);
     harness.type_text("Review");
     harness.key(Key::Enter);
     wait_for(&mut harness, "second tag rendered", |harness| {
@@ -527,23 +564,61 @@ fn info_panel_tag_add_refreshes_and_delete_writes_back() {
     assert_eq!(names, vec!["Review".to_owned(), "Urgent".to_owned()]);
 
     // 点 Urgent 徽章的关闭按钮：写回剩余标签并刷新。
-    let closer = harness
-        .all(Role::Button)
-        .into_iter()
-        .find(|element| {
-            element.name() == Some(tr0("info-close").as_str())
-                && element.node.description() == Some("Urgent")
-        })
-        .expect("Urgent badge close button");
+    let closer = chip_close(&harness, "Urgent").expect("Urgent tag clear button");
     harness.click_at(closer.center());
     wait_for(&mut harness, "tag removed", |harness| {
         harness.app.info_tags() == vec!["Review".to_owned()]
-            && harness.find(Role::Label, "Urgent").is_none()
-            && harness.find(Role::Label, "Review").is_some()
+            && chip_close(harness, "Urgent").is_none()
+            && chip_close(harness, "Review").is_some()
     });
-    let stored = services.tags_for(path).unwrap();
+    // 移除标签先更新界面再后台写回，等写回完成后再核对存储。
+    let mut stored = services.tags_for(path.clone()).unwrap();
+    for _ in 0..100 {
+        stored = services.tags_for(path.clone()).unwrap();
+        if stored.len() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].name, "Review");
+}
+
+#[test]
+fn info_panel_tag_dropdown_filters_existing_tags_as_you_type() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s6-info-tag-filter");
+    let _ = fixture;
+    let services = app_services::FinderServices::new();
+    services.create_tag("Work".into(), None).unwrap();
+    services.create_tag("Urgent".into(), None).unwrap();
+
+    open_info_for(&mut harness, "a.txt");
+    let placeholder = tr0("ui-582");
+    wait_for(&mut harness, "tag input", |harness| {
+        harness.find(Role::ComboBox, &placeholder).is_some()
+    });
+    harness.click(Role::ComboBox, &placeholder);
+    harness.type_text("urg");
+    // 下拉框随输入实时过滤：只留下匹配的标签。
+    wait_for(&mut harness, "filtered tag option", |harness| {
+        let options: Vec<_> = harness
+            .all(Role::ListBoxOption)
+            .into_iter()
+            .map(|element| element.name().unwrap_or_default().to_owned())
+            .collect();
+        options.iter().any(|name| name == "Urgent") && !options.iter().any(|name| name == "Work")
+    });
+    harness.key(Key::Enter);
+    wait_for(&mut harness, "filtered tag chosen", |harness| {
+        harness.app.info_tags() == vec!["Urgent".to_owned()]
+            && chip_close(harness, "Urgent").is_some()
+    });
+    let stored = services
+        .tags_for(fixture.root.join("a.txt").to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].name, "Urgent");
 }
 
 #[test]
@@ -610,8 +685,13 @@ fn preview_image_failure_shows_unreadable_and_valid_png_renders_image() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (fixture, mut harness) = setup("s6-preview-image-states");
 
-    // 1) 坏图片：缩略图生成失败进入负缓存，界面显示 preview-unreadable 而不是一直转圈。
-    std::fs::write(fixture.root.join("bad.png"), b"not a png").unwrap();
+    // 1) 生成缩略图失败的图片：界面显示 preview-unreadable 而不是一直转圈。
+    // 用超过 fs-core MAX_ENCODED_BYTES（32 MiB）的稀疏文件触发尺寸检查的快速失败，
+    // 避免坏字节走 sips/qlmanage 时被外部命令的超时拖慢，也不依赖系统工具的行为。
+    let bad = fixture.root.join("bad.png");
+    let file = std::fs::File::create(&bad).unwrap();
+    file.set_len(32 * 1024 * 1024 + 1).unwrap();
+    drop(file);
     wait_for(&mut harness, "bad.png listed", |harness| {
         harness.find(Role::Label, "bad.png").is_some()
     });

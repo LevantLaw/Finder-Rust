@@ -86,7 +86,6 @@ pub struct InfoState {
     pub tags: Vec<Tag>,
     pub all_tags: Vec<Tag>,
     pub rating: u8,
-    pub tag_input: String,
     /// 目标路径所在的可弹出卷信息。
     pub volume: Option<contracts::DiskInfo>,
     /// 当前目标是否为无选区回退的当前目录。
@@ -94,6 +93,8 @@ pub struct InfoState {
     /// 当前目录的条目数（无选区时显示）。
     pub directory_count: usize,
     pub open_error: Option<String>,
+    /// 当前目录的大小与类型统计；未算完或不是目录时为 None。
+    pub folder_stats: Option<app_services::FolderStats>,
 }
 
 /// 只认最新一次结果的界面层异步通道槽位（S6 面板与浮层）。
@@ -105,9 +106,9 @@ pub enum UiSlot {
     InfoTags,
     Hash,
     Volume,
+    FolderStats,
     DefaultApp,
     Search,
-    SearchIndex,
     /// 设置页数据读取（含打开方式、关于页附加数据）。
     Settings,
 }

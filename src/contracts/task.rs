@@ -53,6 +53,12 @@ pub struct TaskSnapshot {
     /// 入队时间（毫秒），用于历史排序与展示。
     #[serde(default)]
     pub created_at_ms: i64,
+    /// 当前顶层条目内部已处理的文件数（复制目录时随文件推进）。
+    #[serde(default)]
+    pub files_done: u32,
+    /// 当前顶层条目内部的文件总数；未知时为 0。
+    #[serde(default)]
+    pub files_total: u32,
 }
 
 /// 文件操作任务队列：进度、暂停/继续、取消、重试与整批撤销。

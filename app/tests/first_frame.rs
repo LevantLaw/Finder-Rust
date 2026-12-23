@@ -35,6 +35,7 @@ fn first_frame_renders_and_navigates() {
     std::fs::create_dir_all(root.join("Downloads")).unwrap();
     // 导航会解析成真实路径；临时目录可能位于 /tmp 符号链接下，先规范化。
     let root = std::fs::canonicalize(&root).unwrap();
+    let home_label = root.file_name().unwrap().to_string_lossy().into_owned();
     std::fs::write(root.join("a.txt"), b"a").unwrap();
     std::fs::write(root.join("b.txt"), b"bb").unwrap();
     std::fs::write(root.join("Desktop").join("note.txt"), b"note").unwrap();
@@ -61,12 +62,18 @@ fn first_frame_renders_and_navigates() {
     wait_for(&mut harness, "default start listing", |harness| {
         harness.find(Role::Label, "download.txt").is_some()
     });
-    harness.click(Role::Link, "Home");
+    harness.click(Role::Link, &home_label);
     wait_for(&mut harness, "home listing", |harness| {
         harness.find(Role::Label, "a.txt").is_some()
     });
 
-    for link in ["Home", "Desktop", "Documents", "Downloads", "Trash"] {
+    for link in [
+        home_label.as_str(),
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Trash",
+    ] {
         assert!(
             harness.find(Role::Link, link).is_some(),
             "sidebar link {link:?} missing"
@@ -145,7 +152,7 @@ fn first_frame_renders_and_navigates() {
         !harness.app.settings_is_open()
     });
     harness.frame();
-    assert!(harness.find(Role::Link, "Dossier personnel").is_some());
+    assert!(harness.find(Role::Link, &home_label).is_some());
     assert!(harness.find(Role::Label, "5 éléments").is_some());
 
     drop(harness);

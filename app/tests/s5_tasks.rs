@@ -498,3 +498,92 @@ fn stale_task_poll_result_is_discarded() {
     assert_eq!(harness.app.task_snapshots().len(), before);
     assert!(has_status(&harness, TaskStatus::Completed));
 }
+
+fn status_names(harness: &Harness<FinderApp>) -> Vec<String> {
+    harness
+        .all(Role::Status)
+        .iter()
+        .filter_map(|element| element.name().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn destructive_move_undo_toast_persists_until_dismissed() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup_with_files("s5-toast-persist");
+    let moved = fixture.root.join("dest").join("b.txt");
+
+    select(&mut harness, "b.txt", &fixture.root);
+    harness.app.apply_file_action(0, FileAction::Cut);
+    enter_dest(&mut harness, &fixture.root);
+    harness.app.apply_file_action(0, FileAction::Paste);
+    wait_for_poll(&mut harness, "move completed", |harness| {
+        moved.is_file() && has_status(harness, TaskStatus::Completed)
+    });
+    let undo = tr0("tasks.literal.015");
+    wait_for(&mut harness, "move undo toast", |harness| {
+        harness.find(Role::Button, &undo).is_some()
+    });
+    // 危险操作提示常驻：越过普通的 8 秒仍有撤销按钮。
+    harness.advance(Duration::from_secs(12));
+    harness.frame();
+    assert!(
+        harness.find(Role::Button, &undo).is_some(),
+        "destructive undo toast should stay past 8s: {:?}",
+        status_names(&harness)
+    );
+}
+
+#[test]
+fn normal_copy_undo_toast_expires_after_eight_seconds() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup_with_files("s5-toast-expire");
+    let target = fixture.root.join("dest").join("a.txt");
+
+    select(&mut harness, "a.txt", &fixture.root);
+    harness.app.apply_file_action(0, FileAction::Copy);
+    enter_dest(&mut harness, &fixture.root);
+    harness.app.apply_file_action(0, FileAction::Paste);
+    wait_for_poll(&mut harness, "copy completed", |harness| {
+        target.is_file() && has_status(harness, TaskStatus::Completed)
+    });
+    let undo = tr0("tasks.literal.015");
+    wait_for(&mut harness, "copy undo toast", |harness| {
+        harness.find(Role::Button, &undo).is_some()
+    });
+    // 普通可撤销提示 8 秒后自动关闭。
+    harness.advance(Duration::from_secs(10));
+    harness.frame();
+    assert!(
+        harness.find(Role::Button, &undo).is_none(),
+        "normal undo toast should close: {:?}",
+        status_names(&harness)
+    );
+}
+
+#[test]
+fn disabling_file_op_category_suppresses_toast() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup_with_files("s5-toast-off");
+    let target = fixture.root.join("dest").join("a.txt");
+    harness.app.debug_set_setting("toast_file_ops", "false");
+    // 设置版本变化后下一帧刷新 toast_settings。
+    harness.frame();
+
+    select(&mut harness, "a.txt", &fixture.root);
+    harness.app.apply_file_action(0, FileAction::Copy);
+    enter_dest(&mut harness, &fixture.root);
+    harness.app.apply_file_action(0, FileAction::Paste);
+    wait_for_poll(&mut harness, "copy completed", |harness| {
+        target.is_file() && has_status(harness, TaskStatus::Completed)
+    });
+    harness.advance(Duration::from_millis(300));
+    harness.frame();
+    assert!(
+        !status_names(&harness)
+            .iter()
+            .any(|name| name.starts_with("Copied")),
+        "file-op toast should be suppressed: {:?}",
+        status_names(&harness)
+    );
+}

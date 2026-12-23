@@ -197,6 +197,31 @@ fn a_toast_with_an_action_shows_for_eight_seconds() {
 }
 
 #[test]
+fn a_persistent_toast_with_an_action_never_expires() {
+    let mut d = Driver::new();
+    d.run(|ui| {
+        ui.toast("Moved to Trash")
+            .action_tone(Tone::Danger)
+            .action("Undo", Command::Undo)
+            .persistent();
+    });
+    d.after(30.0);
+    assert_eq!(d.titles(), ["Moved to Trash"]);
+    assert_eq!(d.toasts()[0].action_tone, Some(Tone::Danger));
+}
+
+#[test]
+fn a_toast_is_two_hundred_and_eighty_wide() {
+    let mut d = Driver::new();
+    d.run(|ui| {
+        ui.toast("Saved").persistent();
+    });
+    d.after(0.0);
+    let rect = d.ctx.full_rect_of(d.toasts()[0].id).expect("is shown");
+    assert_eq!(rect.w, 280.0);
+}
+
+#[test]
 fn the_newest_three_show_and_the_rest_wait() {
     let mut d = Driver::new();
     d.run(|ui| {

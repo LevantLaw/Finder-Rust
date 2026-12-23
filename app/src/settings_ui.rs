@@ -2,7 +2,7 @@
 //!
 //! 渲染只往 `SettingsAction` 里记录请求，不直接改应用状态；录制按键的捕获在 `app.rs` 里完成。
 
-use cpui::{Side, Sizing, Ui};
+use cpui::{Color, Side, Sizing, Ui};
 
 use crate::i18n::{tr, tr0};
 use crate::logic::settings_model::{
@@ -11,9 +11,8 @@ use crate::logic::settings_model::{
 };
 use crate::logic::shortcuts::{format_binding_display, SHORTCUT_DEFINITIONS};
 use crate::state::{
-    GeneralData, MigrationAction, MigrationState, SandboxAction, SandboxState, SettingsAction,
-    SettingsAlert, SettingsPage, SettingsPageData, SettingsState, ShortcutConflict,
-    SIDEBAR_AI_ITEMS,
+    GeneralData, MigrationAction, MigrationState, SettingsAction, SettingsAlert, SettingsPage,
+    SettingsPageData, SettingsState, ShortcutConflict, SIDEBAR_AI_ITEMS,
 };
 
 /// 设置窗口对话框的 CPUI 键。
@@ -57,11 +56,60 @@ fn group(ui: &mut Ui<'_>, children: impl FnOnce(&mut Ui<'_>)) {
         .children(children);
 }
 
+/// 子项组：在卡片内缩进一层，左侧一条细竖线标明从属关系。
+/// 目前用于「显示」页的缩略图子类型；工作台页的子项改用普通的 `indented` 缩进行。
+fn sub_group(ui: &mut Ui<'_>, children: impl FnOnce(&mut Ui<'_>)) {
+    let theme = ui.theme();
+    ui.row()
+        .w_fill()
+        .gap(8)
+        .pl(12)
+        .py(2)
+        .bg(theme.muted.alpha(0.25))
+        .children(|ui| {
+            ui.column().w(2).h_fill().bg(theme.border).rounded(1.0);
+            ui.column().w_fill().gap(0).children(children);
+        });
+}
+
+/// 缩进的子项组：在卡片内缩进一层表示从属关系，不加底色或竖线。
+fn indented(ui: &mut Ui<'_>, children: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w_fill().gap(0).pl(16).children(children);
+}
+
+/// 分段控件（文字选项）：选中值写回 `value`，返回本帧是否变化。
+fn segmented_text(
+    ui: &mut Ui<'_>,
+    value: &mut String,
+    label: impl std::fmt::Display,
+    items: &[(String, String)],
+) -> bool {
+    ui.segmented(value)
+        .small()
+        .aria_label(label)
+        .children(|group| {
+            for (choice, text) in items {
+                group.item(choice.clone(), text.clone());
+            }
+        })
+}
+
 /// 表单行：左侧标签与说明，右侧控件，对应原版 `.settings-row`。
 fn row(
     ui: &mut Ui<'_>,
     label: impl std::fmt::Display,
     description: Option<&str>,
+    control: impl FnOnce(&mut Ui<'_>),
+) {
+    row_tinted(ui, label, description, None, control);
+}
+
+/// 与 `row` 相同，但说明文字可带状态色。
+fn row_tinted(
+    ui: &mut Ui<'_>,
+    label: impl std::fmt::Display,
+    description: Option<&str>,
+    description_color: Option<Color>,
     control: impl FnOnce(&mut Ui<'_>),
 ) {
     ui.row()
@@ -74,11 +122,24 @@ fn row(
             ui.column().w_fill().gap(2).children(|ui| {
                 ui.text(label);
                 if let Some(description) = description {
-                    ui.text(description).text_sm().muted();
+                    let text = ui.text(description).text_sm();
+                    if let Some(color) = description_color {
+                        text.text_color(color);
+                    } else {
+                        text.muted();
+                    }
                 }
             });
             ui.row().items_center().gap(8).children(control);
         });
+}
+
+/// 上下堆叠的表单行：标签在上，整行宽度的控件在下（分段控件放得开）。
+fn stacked_row(ui: &mut Ui<'_>, label: impl std::fmt::Display, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w_fill().gap(6).px(12).py(8).children(|ui| {
+        ui.text(label);
+        control(ui);
+    });
 }
 
 /// 表单行里的开关：标签已由行左侧显示，这里只留无障碍名。
@@ -98,16 +159,11 @@ pub fn render(
     state: &mut SettingsState,
     focus_pending: &mut Option<String>,
     migration: &mut MigrationState,
-    sandbox: &mut SandboxState,
-    sandbox_actions: &mut Vec<SandboxAction>,
 ) -> Vec<SettingsAction> {
     let mut actions: Vec<SettingsAction> = Vec::new();
     // 录制中 Escape 用于取消录制，不关闭设置窗口或确认框；确认框自己处理 Escape。
     let recording = state.recording.is_some();
-    let escape_guarded = recording
-        || state.conflict.is_some()
-        || state.alert.is_some()
-        || sandbox.confirm_revoke.is_some();
+    let escape_guarded = recording || state.conflict.is_some() || state.alert.is_some();
     if recording {
         ui.take_key(cpui::Key::Escape);
     }
@@ -145,7 +201,11 @@ pub fn render(
                     actions.push(SettingsAction::SelectPage(selected));
                 }
                 ui.column().w_fill().h_fill().gap(12).children(|ui| {
-                    ui.heading(tr0(state.page.title_key()));
+                    if state.page == SettingsPage::About {
+                        render_about_header(ui, &state.update, &mut actions);
+                    } else {
+                        ui.heading(tr0(state.page.title_key()));
+                    }
                     if let Some(error) = &state.error {
                         ui.alert(error.clone()).danger();
                     }
@@ -171,8 +231,6 @@ pub fn render(
                                             data,
                                             focus_pending,
                                             migration,
-                                            sandbox,
-                                            sandbox_actions,
                                             &mut actions,
                                         );
                                         state.data = Some(data);
@@ -198,7 +256,6 @@ pub fn render(
 
     render_alert(ui, state, &mut actions);
     render_conflict(ui, state, &mut actions);
-    crate::sandbox_ui::render_dialogs(ui, sandbox, sandbox_actions);
     let mut migration_actions = Vec::new();
     crate::migration_ui::render_dialog(ui, migration, &mut migration_actions);
     for action in migration_actions {
@@ -208,19 +265,16 @@ pub fn render(
     actions
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_page(
     ui: &mut Ui<'_>,
     state: &mut SettingsState,
     mut data: SettingsPageData,
     focus_pending: &mut Option<String>,
     migration: &mut MigrationState,
-    sandbox: &mut SandboxState,
-    sandbox_actions: &mut Vec<SandboxAction>,
     actions: &mut Vec<SettingsAction>,
 ) -> SettingsPageData {
     match &mut data {
-        SettingsPageData::General(d) => render_general(ui, d, sandbox, sandbox_actions, actions),
+        SettingsPageData::General(d) => render_general(ui, d, actions),
         SettingsPageData::Appearance(d) => render_appearance(ui, d, actions),
         SettingsPageData::Display(d) => render_display(ui, d, actions),
         SettingsPageData::Sidebar(d) => render_sidebar(ui, state, d, actions),
@@ -229,7 +283,14 @@ fn render_page(
         SettingsPageData::OpenWith(d) => render_open_with(ui, d, actions),
         SettingsPageData::Integrations(d) => render_integrations(ui, d, actions),
         SettingsPageData::Shortcuts(d) => render_shortcuts(ui, state, d, focus_pending, actions),
-        SettingsPageData::About(d) => render_about(ui, d, migration, actions),
+        SettingsPageData::About(d) => render_about(
+            ui,
+            d,
+            &mut state.update,
+            &mut state.about_notes_open,
+            migration,
+            actions,
+        ),
     }
     data
 }
@@ -240,12 +301,6 @@ fn render_alert(ui: &mut Ui<'_>, state: &mut SettingsState, actions: &mut Vec<Se
     };
     ui.open_dialog(ALERT_DIALOG_KEY);
     let (title, description, confirm, danger) = match alert {
-        SettingsAlert::ClearIndex => (
-            tr0("settings.search_locations"),
-            tr0("settings.search_locations"),
-            tr0("ui.070"),
-            true,
-        ),
         SettingsAlert::ResetAllShortcuts => (
             tr0("p2.shortcuts.resetAll"),
             tr0("p2.page.shortcuts.hint"),
@@ -256,6 +311,12 @@ fn render_alert(ui: &mut Ui<'_>, state: &mut SettingsState, actions: &mut Vec<Se
             tr0("settings.photo_location"),
             tr0("settings.photo_location-description"),
             tr0("ui.070"),
+            false,
+        ),
+        SettingsAlert::RestartToUpdate => (
+            tr0("settings.update.restart_title"),
+            tr0("settings.update.restart_description"),
+            tr0("settings.update.restart_confirm"),
             false,
         ),
     };
@@ -271,15 +332,15 @@ fn render_alert(ui: &mut Ui<'_>, state: &mut SettingsState, actions: &mut Vec<Se
         ui.close_dialog(ALERT_DIALOG_KEY);
         if confirmed {
             actions.push(match alert {
-                SettingsAlert::ClearIndex => SettingsAction::ClearIndexConfirmed,
                 SettingsAlert::ResetAllShortcuts => SettingsAction::ResetAllConfirmed,
                 SettingsAlert::PhotoLocationConfirm => SettingsAction::PhotoLocationConfirmed,
+                SettingsAlert::RestartToUpdate => SettingsAction::RestartToUpdateConfirmed,
             });
         } else {
             actions.push(match alert {
-                SettingsAlert::ClearIndex => SettingsAction::ClearIndexCancelled,
                 SettingsAlert::ResetAllShortcuts => SettingsAction::ResetAllCancelled,
                 SettingsAlert::PhotoLocationConfirm => SettingsAction::PhotoLocationCancelled,
+                SettingsAlert::RestartToUpdate => SettingsAction::RestartToUpdateCancelled,
             });
         }
     }
@@ -322,13 +383,7 @@ fn render_conflict(ui: &mut Ui<'_>, state: &mut SettingsState, actions: &mut Vec
 
 // ---------- 通用页 ----------
 
-fn render_general(
-    ui: &mut Ui<'_>,
-    d: &mut GeneralData,
-    sandbox: &mut SandboxState,
-    sandbox_actions: &mut Vec<SandboxAction>,
-    actions: &mut Vec<SettingsAction>,
-) {
+fn render_general(ui: &mut Ui<'_>, d: &mut GeneralData, actions: &mut Vec<SettingsAction>) {
     let languages: Vec<(String, String)> = vec![
         ("system".into(), tr0("settings.system")),
         ("zh-CN".into(), "简体中文".into()),
@@ -373,7 +428,14 @@ fn render_general(
             });
         });
         if !d.manager_message.is_empty() {
-            note(ui, d.manager_message.as_str());
+            if d.manager_restart_pending {
+                let accent = ui.theme().accent;
+                ui.text(d.manager_message.as_str())
+                    .text_sm()
+                    .text_color(accent);
+            } else {
+                note(ui, d.manager_message.as_str());
+            }
         }
     });
 
@@ -388,8 +450,11 @@ fn render_general(
         });
     });
 
-    crate::sandbox_ui::render(ui, sandbox, sandbox_actions);
+    render_permissions(ui, d, actions);
+    render_notifications(ui, d, actions);
 
+    // 这里的「存储空间」是应用自己的索引与配置数据库，不是磁盘剩余空间；
+    // 标题与说明都写明，避免与「工作台 → 磁盘管理」的容量混淆。
     section(ui, tr0("storage.section"), |ui| {
         group(ui, |ui| {
             row(
@@ -399,6 +464,7 @@ fn render_general(
                 |ui| {
                     if ui
                         .button(tr0("storage.optimize.button"))
+                        .small()
                         .disabled(d.busy)
                         .clicked()
                     {
@@ -410,6 +476,113 @@ fn render_general(
         if !d.db_message.is_empty() {
             note(ui, d.db_message.as_str());
         }
+    });
+}
+
+/// macOS 系统权限：逐项列出，开关如实反映当前状态；点开关跳转对应系统设置面板。
+fn render_permissions(ui: &mut Ui<'_>, d: &GeneralData, actions: &mut Vec<SettingsAction>) {
+    section(ui, tr0("permissions.title"), |ui| {
+        group(ui, |ui| {
+            let mut first = true;
+            for state in &d.permissions {
+                if !first {
+                    ui.separator();
+                }
+                first = false;
+                let label = tr0(state.kind.label_key());
+                let status = if state.granted {
+                    tr0("permissions.granted")
+                } else {
+                    tr0("permissions.not_granted")
+                };
+                let color = if state.granted {
+                    ui.theme().success
+                } else {
+                    ui.theme().danger
+                };
+                row_tinted(
+                    ui,
+                    label.clone(),
+                    Some(status.as_str()),
+                    Some(color),
+                    |ui| {
+                        let mut on = state.granted;
+                        if ui
+                            .switch(&mut on, "")
+                            .aria_label(label.clone())
+                            .tooltip(tr0("permissions.open_settings_tip"))
+                            .changed()
+                        {
+                            actions.push(SettingsAction::OpenPermission(state.kind));
+                        }
+                    },
+                );
+            }
+        });
+        note(ui, &tr0("permissions.hint"));
+    });
+}
+
+/// 通知（toast）：显示时长与类目开关。
+fn render_notifications(ui: &mut Ui<'_>, d: &mut GeneralData, actions: &mut Vec<SettingsAction>) {
+    let durations: Vec<(String, String)> = vec![
+        (
+            "follow".into(),
+            tr0("settings.notifications.duration_follow"),
+        ),
+        ("3".into(), tr0("settings.notifications.duration_3s")),
+        ("4".into(), tr0("settings.notifications.duration_4s")),
+        ("6".into(), tr0("settings.notifications.duration_6s")),
+        ("8".into(), tr0("settings.notifications.duration_8s")),
+    ];
+    let mut duration = d.notify_duration.clone();
+    let mut file_ops = d.notify_file_ops;
+    let mut copy_path = d.notify_copy_path;
+    let mut other = d.notify_other;
+    section(ui, tr0("settings.notifications.section"), |ui| {
+        group(ui, |ui| {
+            stacked_row(ui, tr0("settings.notifications.duration"), |ui| {
+                if segmented_text(
+                    ui,
+                    &mut duration,
+                    tr0("settings.notifications.duration"),
+                    &durations,
+                ) {
+                    actions.push(SettingsAction::StringChanged {
+                        key: "toast_duration".into(),
+                        value: duration.clone(),
+                    });
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.notifications.file_ops"), None, |ui| {
+                if row_switch(ui, &mut file_ops, &tr0("settings.notifications.file_ops")) {
+                    actions.push(SettingsAction::BoolChanged {
+                        key: "toast_file_ops".into(),
+                        value: file_ops,
+                    });
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.notifications.copy_path"), None, |ui| {
+                if row_switch(ui, &mut copy_path, &tr0("settings.notifications.copy_path")) {
+                    actions.push(SettingsAction::BoolChanged {
+                        key: "toast_copy_path".into(),
+                        value: copy_path,
+                    });
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.notifications.other"), None, |ui| {
+                if row_switch(ui, &mut other, &tr0("settings.notifications.other")) {
+                    actions.push(SettingsAction::BoolChanged {
+                        key: "toast_other".into(),
+                        value: other,
+                    });
+                }
+            });
+        });
+        note(ui, &tr0("settings.notifications.hint"));
     });
 }
 
@@ -440,7 +613,12 @@ fn render_appearance(
             });
         });
         ui.row().w_fill().justify_end().children(|ui| {
-            if ui.button(tr0("p2.appearance.apply")).primary().clicked() {
+            if ui
+                .button(tr0("p2.appearance.apply"))
+                .small()
+                .primary()
+                .clicked()
+            {
                 actions.push(SettingsAction::SaveTheme);
             }
         });
@@ -471,8 +649,14 @@ fn render_appearance(
                     actions.push(SettingsAction::FontFamilyChanged(family.clone()));
                 }
             });
-            ui.separator();
-            row(ui, tr0("settings.font-ui-size"), Some(&unit_hint), |ui| {
+        });
+        if d.restart_hint {
+            note(ui, &tr0("settings.font-family-restart"));
+        }
+    });
+    section(ui, tr0("settings.text-size"), |ui| {
+        group(ui, |ui| {
+            row(ui, tr0("settings.font-ui-size"), None, |ui| {
                 let mut size = d.ui_font_size;
                 if ui
                     .number_input(&mut size, MIN_UI_FONT_SIZE..=MAX_UI_FONT_SIZE)
@@ -484,7 +668,19 @@ fn render_appearance(
                 }
             });
             ui.separator();
-            row(ui, tr0("settings.font-icon-size"), Some(&unit_hint), |ui| {
+            row(ui, tr0("settings.font-pane-size"), None, |ui| {
+                let mut size = d.pane_font_size;
+                if ui
+                    .number_input(&mut size, MIN_UI_FONT_SIZE..=MAX_UI_FONT_SIZE)
+                    .w(CONTROL_WIDTH)
+                    .aria_label(tr0("settings.font-pane-size"))
+                    .changed()
+                {
+                    actions.push(SettingsAction::PaneFontSizeChanged(size));
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.font-icon-size"), None, |ui| {
                 let mut size = d.icon_label_size;
                 if ui
                     .number_input(&mut size, MIN_ICON_LABEL_SIZE..=MAX_ICON_LABEL_SIZE)
@@ -496,9 +692,7 @@ fn render_appearance(
                 }
             });
         });
-        if d.restart_hint {
-            note(ui, &tr0("settings.font-family-restart"));
-        }
+        note(ui, &unit_hint);
     });
 }
 
@@ -549,13 +743,9 @@ fn render_display(
 
     section(ui, tr0("settings.defaults"), |ui| {
         group(ui, |ui| {
-            row(ui, tr0("ui.763"), None, |ui| {
-                if ui
-                    .select(&mut view_mode, &view_mode_options(&view_modes))
-                    .w(CONTROL_WIDTH)
-                    .aria_label(tr0("ui.763"))
-                    .changed()
-                {
+            stacked_row(ui, tr0("ui.763"), |ui| {
+                let options = view_mode_options(&view_modes);
+                if segmented_text(ui, &mut view_mode, tr0("ui.763"), &options) {
                     actions.push(SettingsAction::StringChanged {
                         key: "ViewMode".into(),
                         value: view_mode.clone(),
@@ -563,39 +753,35 @@ fn render_display(
                 }
             });
             ui.separator();
-            row(ui, tr0("ui.764"), None, |ui| {
-                if ui
-                    .select(&mut sort_field, &sort_fields)
-                    .w(CONTROL_WIDTH)
-                    .aria_label(tr0("ui.018"))
-                    .changed()
-                {
-                    actions.push(SettingsAction::StringChanged {
-                        key: "SortField".into(),
-                        value: sort_field.clone(),
-                    });
-                }
-                let dirs = [(true, tr0("ui.008")), (false, tr0("ui.009"))];
-                if ui
-                    .select(&mut ascending, &dirs)
-                    .w(110)
-                    .aria_label(tr0("settings.sort-direction"))
-                    .changed()
-                {
-                    actions.push(SettingsAction::StringChanged {
-                        key: "SortAscending".into(),
-                        value: ascending.to_string(),
-                    });
-                }
+            stacked_row(ui, tr0("ui.764"), |ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if segmented_text(ui, &mut sort_field, tr0("ui.018"), &sort_fields) {
+                        actions.push(SettingsAction::StringChanged {
+                            key: "SortField".into(),
+                            value: sort_field.clone(),
+                        });
+                    }
+                    let dirs = [(true, tr0("ui.008")), (false, tr0("ui.009"))];
+                    if ui
+                        .segmented(&mut ascending)
+                        .small()
+                        .aria_label(tr0("settings.sort-direction"))
+                        .children(|group| {
+                            for (asc, text) in &dirs {
+                                group.item(*asc, text.clone());
+                            }
+                        })
+                    {
+                        actions.push(SettingsAction::StringChanged {
+                            key: "SortAscending".into(),
+                            value: ascending.to_string(),
+                        });
+                    }
+                });
             });
             ui.separator();
-            row(ui, tr0("ui.765"), None, |ui| {
-                if ui
-                    .select(&mut group_field, &group_fields)
-                    .w(CONTROL_WIDTH)
-                    .aria_label(tr0("ui.765"))
-                    .changed()
-                {
+            stacked_row(ui, tr0("ui.765"), |ui| {
+                if segmented_text(ui, &mut group_field, tr0("ui.765"), &group_fields) {
                     actions.push(SettingsAction::StringChanged {
                         key: "GroupField".into(),
                         value: group_field.clone(),
@@ -603,13 +789,8 @@ fn render_display(
                 }
             });
             ui.separator();
-            row(ui, tr0("ui.016"), None, |ui| {
-                if ui
-                    .select(&mut priority, &priorities)
-                    .w(CONTROL_WIDTH)
-                    .aria_label(tr0("ui.016"))
-                    .changed()
-                {
+            stacked_row(ui, tr0("ui.016"), |ui| {
+                if segmented_text(ui, &mut priority, tr0("ui.016"), &priorities) {
                     actions.push(SettingsAction::StringChanged {
                         key: "SortPriority".into(),
                         value: priority.clone(),
@@ -617,12 +798,30 @@ fn render_display(
                 }
             });
             ui.separator();
-            row(ui, tr0("ui.766"), None, |ui| {
+            stacked_row(ui, tr0("ui.766"), |ui| {
+                let layout_items: Vec<(String, String, cpui::IconSource)> = layouts
+                    .iter()
+                    .map(|(value, label)| {
+                        let icon_name = PaneLayout::from_str(value)
+                            .map(PaneLayout::icon_name)
+                            .unwrap_or("pane-layout-single");
+                        let icon = crate::icons::glyph_for(ui, icon_name, 16.0);
+                        (value.clone(), label.clone(), icon)
+                    })
+                    .collect();
                 if ui
-                    .select(&mut pane_layout, &layouts)
-                    .w(CONTROL_WIDTH)
+                    .segmented(&mut pane_layout)
+                    .small()
                     .aria_label(tr0("ui.766"))
-                    .changed()
+                    .children(|group| {
+                        for (value, label, icon) in &layout_items {
+                            group
+                                .item(value.clone(), label.clone())
+                                .icon(icon.clone())
+                                .icon_only()
+                                .tooltip(label.clone());
+                        }
+                    })
                 {
                     actions.push(SettingsAction::StringChanged {
                         key: "DefaultPaneLayout".into(),
@@ -633,7 +832,7 @@ fn render_display(
             ui.separator();
             row(ui, tr0("ui.767"), Some(&tr0("ui.769")), |ui| {
                 ui.text(d.start_path.as_str()).text_sm().muted().truncate();
-                if ui.button(tr0("ui.768")).clicked() {
+                if ui.button(tr0("ui.768")).small().clicked() {
                     actions.push(SettingsAction::ChooseStartPath);
                 }
             });
@@ -689,30 +888,36 @@ fn render_display(
                         .set(crate::logic::thumbnail::ThumbnailSettingKey::Master, master);
                 }
             });
-            for key in crate::logic::thumbnail::THUMBNAIL_SETTING_KEYS {
-                if key == crate::logic::thumbnail::ThumbnailSettingKey::Master {
-                    continue;
-                }
-                let Some(label_key) = thumbnail_label_key(key) else {
-                    continue;
-                };
-                let mut value = d.thumbnails.get(key);
-                ui.separator();
-                row(ui, tr0(label_key), None, |ui| {
-                    if ui
-                        .switch(&mut value, "")
-                        .aria_label(tr0(label_key))
-                        .disabled(!master)
-                        .changed()
-                    {
-                        actions.push(SettingsAction::BoolChanged {
-                            key: key.as_str().to_owned(),
-                            value,
-                        });
-                        d.thumbnails.set(key, value);
+            sub_group(ui, |ui| {
+                let mut first = true;
+                for key in crate::logic::thumbnail::THUMBNAIL_SETTING_KEYS {
+                    if key == crate::logic::thumbnail::ThumbnailSettingKey::Master {
+                        continue;
                     }
-                });
-            }
+                    let Some(label_key) = thumbnail_label_key(key) else {
+                        continue;
+                    };
+                    let mut value = d.thumbnails.get(key);
+                    if !first {
+                        ui.separator();
+                    }
+                    first = false;
+                    row(ui, tr0(label_key), None, |ui| {
+                        if ui
+                            .switch(&mut value, "")
+                            .aria_label(tr0(label_key))
+                            .disabled(!master)
+                            .changed()
+                        {
+                            actions.push(SettingsAction::BoolChanged {
+                                key: key.as_str().to_owned(),
+                                value,
+                            });
+                            d.thumbnails.set(key, value);
+                        }
+                    });
+                }
+            });
         });
     });
 }
@@ -809,7 +1014,7 @@ fn render_sidebar(
                 {
                     actions.push(SettingsAction::GroupDraftChanged(state.group_draft.clone()));
                 }
-                if ui.button(tr0("sidebar.groups.add")).clicked() {
+                if ui.button(tr0("sidebar.groups.add")).small().clicked() {
                     actions.push(SettingsAction::AddGroup);
                 }
             });
@@ -820,16 +1025,21 @@ fn render_sidebar(
                 ui.separator();
                 let id = group.id.clone();
                 row(ui, group.name.as_str(), None, |ui| {
-                    if ui.button(tr0("settings.choose_folder")).clicked() {
+                    if ui.button(tr0("settings.choose_folder")).small().clicked() {
                         actions.push(SettingsAction::AddGroupPath(id.clone()));
                     }
-                    if ui.button(tr0("sidebar.groups.delete")).danger().clicked() {
+                    if ui
+                        .button(tr0("sidebar.groups.delete"))
+                        .small()
+                        .danger()
+                        .clicked()
+                    {
                         actions.push(SettingsAction::DeleteGroup(id.clone()));
                     }
                 });
                 for path in &group.paths {
                     row(ui, path.as_str(), None, |ui| {
-                        if ui.button(tr0("settings.remove")).danger().clicked() {
+                        if ui.button(tr0("settings.remove")).small().danger().clicked() {
                             actions.push(SettingsAction::RemoveGroupPath {
                                 id: id.clone(),
                                 path: path.clone(),
@@ -913,7 +1123,7 @@ fn render_files(
                     {
                         actions.push(SettingsAction::OpenWithAppTopLevel { id: app.id, on });
                     }
-                    if ui.button(tr0("settings.remove")).danger().clicked() {
+                    if ui.button(tr0("settings.remove")).small().danger().clicked() {
                         actions.push(SettingsAction::OpenWithAppRemove(app.id));
                     }
                 });
@@ -937,7 +1147,7 @@ fn render_files(
                     {
                         actions.push(SettingsAction::NewAppLabelChanged(d.new_app_label.clone()));
                     }
-                    if ui.button(tr0("ui.231")).clicked() {
+                    if ui.button(tr0("ui.231")).small().clicked() {
                         actions.push(SettingsAction::AddOpenWithApp);
                     }
                 });
@@ -957,74 +1167,6 @@ fn render_search(
     d: &mut crate::state::SearchData,
     actions: &mut Vec<SettingsAction>,
 ) {
-    section(ui, tr0("ui.190"), |ui| {
-        group(ui, |ui| {
-            ui.column().w_fill().gap(8).px(16).py(12).children(|ui| {
-                ui.text(tr0("ui.240")).text_sm().muted();
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    if ui
-                        .text_input(&mut d.folder_draft)
-                        .placeholder(tr0("ui.232"))
-                        .aria_label(tr0("ui.232"))
-                        .w_fill()
-                        .response()
-                        .changed()
-                    {
-                        actions.push(SettingsAction::SearchFolderDraftChanged(
-                            d.folder_draft.clone(),
-                        ));
-                    }
-                    if ui.button(tr0("ui.229")).clicked() {
-                        actions.push(SettingsAction::AddSearchFolder);
-                    }
-                    if ui.button(tr0("settings.choose_folder")).clicked() {
-                        actions.push(SettingsAction::ChooseSearchFolder);
-                    }
-                });
-            });
-            if d.custom_folders.is_empty() {
-                ui.separator();
-                ui.row().w_fill().px(16).py(12).children(|ui| {
-                    note(ui, &tr0("ui.170"));
-                });
-            }
-            for folder in &d.custom_folders {
-                ui.separator();
-                row(ui, folder.as_str(), None, |ui| {
-                    if ui.button(tr0("ui.239")).danger().clicked() {
-                        actions.push(SettingsAction::RemoveSearchFolder(folder.clone()));
-                    }
-                });
-            }
-        });
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            if d.scanning || d.busy {
-                ui.spinner();
-            }
-            if !d.index_status.is_empty() {
-                ui.text(d.index_status.as_str())
-                    .text_sm()
-                    .muted()
-                    .truncate();
-            }
-            ui.spacer();
-            if ui
-                .button(tr0("search.index"))
-                .primary()
-                .disabled(d.busy)
-                .clicked()
-            {
-                actions.push(SettingsAction::BuildIndex);
-            }
-            if ui.button(tr0("ui.068")).danger().disabled(d.busy).clicked() {
-                actions.push(SettingsAction::ClearIndex);
-            }
-        });
-        if let Some(message) = &d.message {
-            note(ui, message);
-        }
-    });
-
     section(ui, tr0("search.options.title"), |ui| {
         group(ui, |ui| {
             let mut first = true;
@@ -1086,6 +1228,19 @@ fn render_search(
 
 // ---------- 打开方式页 ----------
 
+/// 设置页的默认应用下拉框：共用「打开方式」构建，无障碍名用行标签（`.txt`）。
+fn app_picker(
+    ui: &mut Ui<'_>,
+    label: &str,
+    candidates: &[crate::info::AppCandidate],
+    selected: &str,
+) -> Option<String> {
+    match crate::ui::open_with_picker(ui, label, candidates, selected, false)? {
+        crate::ui::PickedApp::App(bundle_id) => Some(bundle_id),
+        crate::ui::PickedApp::Other => None,
+    }
+}
+
 fn render_open_with(
     ui: &mut Ui<'_>,
     d: &mut crate::state::OpenWithData,
@@ -1110,24 +1265,17 @@ fn render_open_with(
                 }
                 first = false;
                 let candidates = d.default_rows.get(extension).cloned().unwrap_or_default();
-                let mut options: Vec<(String, String)> = Vec::new();
-                for candidate in &candidates {
-                    options.push((candidate.bundle_id.clone(), candidate.name.clone()));
-                }
-                let mut selected = d.default_apps.get(extension).cloned().unwrap_or_default();
+                let selected = d.default_apps.get(extension).cloned().unwrap_or_default();
                 let label = format!(".{extension}");
                 row(ui, label.clone(), None, |ui| {
-                    if options.is_empty() {
+                    if candidates.is_empty() {
                         ui.text(tr0("ui.676")).text_sm().muted();
-                    } else if ui
-                        .select(&mut selected, &options)
-                        .w(CONTROL_WIDTH)
-                        .aria_label(label.clone())
-                        .changed()
-                    {
+                        return;
+                    }
+                    if let Some(bundle_id) = app_picker(ui, &label, &candidates, &selected) {
                         actions.push(SettingsAction::SetDefaultApp {
                             extension: extension.to_owned(),
-                            bundle_id: selected.clone(),
+                            bundle_id,
                         });
                     }
                 });
@@ -1161,7 +1309,12 @@ fn render_open_with(
                         .trim()
                         .trim_start_matches('.')
                         .to_lowercase();
-                    if ui.button(tr0("ui.754")).disabled(ext.is_empty()).clicked() {
+                    if ui
+                        .button(tr0("ui.754"))
+                        .small()
+                        .disabled(ext.is_empty())
+                        .clicked()
+                    {
                         let candidates = d.default_rows.get(&ext).cloned().unwrap_or_default();
                         let mut selected = d.default_apps.get(&ext).cloned().unwrap_or_default();
                         let options: Vec<(String, String)> = candidates
@@ -1180,7 +1333,7 @@ fn render_open_with(
                             actions.push(SettingsAction::ShowOtherApps(ext.clone()));
                         }
                     }
-                    if ui.button(tr0("ui.755")).clicked() {
+                    if ui.button(tr0("ui.755")).small().clicked() {
                         actions.push(SettingsAction::ShowOtherApps(ext.clone()));
                     }
                 });
@@ -1216,12 +1369,12 @@ fn render_open_with(
                         let bundle_id = app.bundle_id.clone();
                         let name = app.name.clone();
                         row(ui, name.as_str(), None, |ui| {
-                            if ui.button(tr0("ui.754")).clicked() {
+                            if ui.button(tr0("ui.754")).small().clicked() {
                                 actions.push(SettingsAction::ChooseOtherApp(bundle_id.clone()));
                             }
                         });
                     }
-                    if ui.button(tr0("settings.cancel")).ghost().clicked() {
+                    if ui.button(tr0("settings.cancel")).small().ghost().clicked() {
                         actions.push(SettingsAction::CloseOtherApps);
                     }
                 });
@@ -1232,12 +1385,26 @@ fn render_open_with(
 
 // ---------- 集成页 ----------
 
+/// 给「打开」按钮拼上同行的目标名称，避免一排同名「打开」按钮在无障碍树里无法区分。
+fn open_label(target: &str) -> String {
+    format!("{} {target}", tr0("network.open"))
+}
+
 fn render_integrations(
     ui: &mut Ui<'_>,
     d: &mut crate::state::IntegrationsData,
     actions: &mut Vec<SettingsAction>,
 ) {
     let mut file_delivery = d.file_delivery_enabled;
+    let mut enabled = d.localsend.enabled;
+    let status = if d.localsend.running {
+        tr(
+            "p2.localsend.receiving",
+            &[d.localsend.listening_port.to_string()],
+        )
+    } else {
+        tr0("p2.localsend.notRunning")
+    };
     section(ui, tr0("settings.file_delivery"), |ui| {
         group(ui, |ui| {
             row(ui, tr0("settings.file_delivery.title"), None, |ui| {
@@ -1248,37 +1415,7 @@ fn render_integrations(
                     });
                 }
             });
-        });
-    });
-
-    let mut ai = d.ai_analysis_enabled;
-    section(ui, tr0("settings.ai_analysis.section"), |ui| {
-        group(ui, |ui| {
-            row(ui, tr0("settings.ai_analysis"), None, |ui| {
-                if row_switch(ui, &mut ai, &tr0("settings.ai_analysis")) {
-                    actions.push(SettingsAction::BoolChanged {
-                        key: "ai_analysis_enabled".into(),
-                        value: ai,
-                    });
-                }
-            });
-        });
-        if !d.ai_stats.is_empty() {
-            note(ui, d.ai_stats.as_str());
-        }
-    });
-
-    let mut enabled = d.localsend.enabled;
-    let status = if d.localsend.running {
-        tr(
-            "p2.localsend.receiving",
-            &[d.localsend.listening_port.to_string()],
-        )
-    } else {
-        tr0("p2.localsend.notRunning")
-    };
-    section(ui, tr0("settings.localsend"), |ui| {
-        group(ui, |ui| {
+            ui.separator();
             row(
                 ui,
                 tr0("settings.enable_localsend"),
@@ -1289,41 +1426,41 @@ fn render_integrations(
                     }
                 },
             );
-            ui.separator();
-            row(ui, tr0("ui.245"), None, |ui| {
-                if ui
-                    .text_input(&mut d.alias)
-                    .placeholder(tr0("p2.localsend.aliasPlaceholder"))
-                    .w(CONTROL_WIDTH)
-                    .response()
-                    .changed()
-                {
-                    actions.push(SettingsAction::LocalSendAliasChanged(d.alias.clone()));
-                }
-                if ui.button(tr0("p2.localsend.saveAlias")).primary().clicked() {
-                    actions.push(SettingsAction::LocalSendAliasCommit);
-                }
-            });
-            ui.separator();
-            row(ui, tr0("ui.182"), None, |ui| {
-                ui.text(d.receive_dir.as_str()).text_sm().muted().truncate();
-                if ui.button(tr0("ui.361")).clicked() {
-                    actions.push(SettingsAction::ChooseReceiveDir);
-                }
-            });
-            ui.separator();
-            ui.row()
-                .w_fill()
-                .justify_end()
-                .px(16)
-                .py(12)
-                .children(|ui| {
+            // 别名、接收目录、启停从属于上面的 LocalSend 开关，缩进一层表示层级。
+            indented(ui, |ui| {
+                row(ui, tr0("ui.245"), None, |ui| {
+                    if ui
+                        .text_input(&mut d.alias)
+                        .placeholder(tr0("p2.localsend.aliasPlaceholder"))
+                        .w(CONTROL_WIDTH)
+                        .response()
+                        .changed()
+                    {
+                        actions.push(SettingsAction::LocalSendAliasChanged(d.alias.clone()));
+                    }
+                    if ui
+                        .button(tr0("p2.localsend.saveAlias"))
+                        .small()
+                        .primary()
+                        .clicked()
+                    {
+                        actions.push(SettingsAction::LocalSendAliasCommit);
+                    }
+                });
+                row(ui, tr0("ui.182"), None, |ui| {
+                    ui.text(d.receive_dir.as_str()).text_sm().muted().truncate();
+                    if ui.button(tr0("ui.361")).small().clicked() {
+                        actions.push(SettingsAction::ChooseReceiveDir);
+                    }
+                });
+                ui.row().w_fill().justify_end().px(12).pb(8).children(|ui| {
                     if ui
                         .button(if d.localsend.running {
                             tr0("p2.localsend.stopReceiving")
                         } else {
                             tr0("p2.localsend.startReceiving")
                         })
+                        .small()
                         .disabled(d.busy || !d.localsend.enabled)
                         .clicked()
                     {
@@ -1334,6 +1471,7 @@ fn render_integrations(
                         });
                     }
                 });
+            });
         });
         if let Some(error) = &d.localsend.last_error {
             note(ui, error);
@@ -1341,6 +1479,77 @@ fn render_integrations(
         if let Some(error) = &d.error {
             note(ui, error);
         }
+    });
+
+    section(ui, tr0("settings.connect_server"), |ui| {
+        group(ui, |ui| {
+            row(ui, tr0("p2.network.locations"), None, |ui| {
+                if ui
+                    .button(tr0("network.open"))
+                    .small()
+                    .aria_label(open_label(&tr0("p2.network.locations")))
+                    .clicked()
+                {
+                    actions.push(SettingsAction::OpenWorkspace(
+                        crate::workspace::WorkspacePage::Network,
+                    ));
+                }
+            });
+        });
+    });
+
+    section(ui, tr0("toolbar.more.tools"), |ui| {
+        group(ui, |ui| {
+            row(ui, tr0("disk.list"), None, |ui| {
+                if ui
+                    .button(tr0("network.open"))
+                    .small()
+                    .aria_label(open_label(&tr0("disk.list")))
+                    .clicked()
+                {
+                    actions.push(SettingsAction::OpenToolsTab(crate::state::ToolsTab::Disks));
+                }
+            });
+            ui.separator();
+            row(ui, tr0("p2.tools.photos"), None, |ui| {
+                if ui
+                    .button(tr0("network.open"))
+                    .small()
+                    .aria_label(open_label(&tr0("p2.tools.photos")))
+                    .clicked()
+                {
+                    actions.push(SettingsAction::OpenToolsTab(crate::state::ToolsTab::Photos));
+                }
+            });
+            ui.separator();
+            row(ui, tr0("p2.tools.plugins"), None, |ui| {
+                if ui
+                    .button(tr0("network.open"))
+                    .small()
+                    .aria_label(open_label(&tr0("p2.tools.plugins")))
+                    .clicked()
+                {
+                    actions.push(SettingsAction::OpenToolsTab(
+                        crate::state::ToolsTab::Plugins,
+                    ));
+                }
+            });
+        });
+    });
+
+    let mut ai = d.ai_analysis_enabled;
+    let stats = (!d.ai_stats.is_empty()).then_some(d.ai_stats.as_str());
+    section(ui, tr0("settings.ai_analysis.section"), |ui| {
+        group(ui, |ui| {
+            row(ui, tr0("settings.ai_analysis"), stats, |ui| {
+                if row_switch(ui, &mut ai, &tr0("settings.ai_analysis")) {
+                    actions.push(SettingsAction::BoolChanged {
+                        key: "ai_analysis_enabled".into(),
+                        value: ai,
+                    });
+                }
+            });
+        });
     });
 }
 
@@ -1369,6 +1578,7 @@ fn render_shortcuts(
             .children(|ui| {
                 if ui
                     .button(tr0("ui.runtime.134"))
+                    .small()
                     .ghost()
                     .disabled(state.shortcuts.is_empty())
                     .clicked()
@@ -1385,138 +1595,290 @@ fn render_shortcuts(
     let recording_id = state.recording.clone();
     let editing_id = state.draft_id.clone();
     let draft = state.draft.clone();
-    let mut last_group = "";
-    let mut first = true;
-    group(ui, |ui| {
-        for item in &state.shortcuts {
-            if item.group != last_group {
-                last_group = item.group.as_str();
-                if !first {
-                    ui.separator();
-                }
-                ui.row().w_fill().px(16).pt(12).pb(4).children(|ui| {
-                    section_title(ui, item.group.as_str());
-                });
-            } else if !first {
-                ui.separator();
-            }
-            first = false;
-            let id = item.id.clone();
-            let recording = recording_id.as_deref() == Some(id.as_str());
-            let editing = editing_id.as_deref() == Some(id.as_str()) && !recording;
-            let shown_binding = if recording {
-                tr0("ui.runtime.150")
-            } else {
-                let binding = if editing {
-                    draft.as_deref().unwrap_or(item.binding.as_str())
-                } else {
-                    item.binding.as_str()
-                };
-                format_binding_display(binding)
-            };
-            row(ui, item.label.as_str(), None, |ui| {
-                if item.editable {
-                    let button = ui.button(shown_binding.as_str());
-                    let button = if recording {
-                        button.tooltip(tr0("ui.runtime.011"))
+    let mut start = 0;
+    while start < state.shortcuts.len() {
+        let group_name = state.shortcuts[start].group.clone();
+        let mut end = start + 1;
+        while end < state.shortcuts.len() && state.shortcuts[end].group == group_name {
+            end += 1;
+        }
+        section(ui, group_name.as_str(), |ui| {
+            group(ui, |ui| {
+                for (offset, item) in state.shortcuts[start..end].iter().enumerate() {
+                    if offset > 0 {
+                        ui.separator();
+                    }
+                    let id = item.id.clone();
+                    let recording = recording_id.as_deref() == Some(id.as_str());
+                    let editing = editing_id.as_deref() == Some(id.as_str()) && !recording;
+                    let shown_binding = if recording {
+                        tr0("ui.runtime.150")
                     } else {
-                        button
+                        let binding = if editing {
+                            draft.as_deref().unwrap_or(item.binding.as_str())
+                        } else {
+                            item.binding.as_str()
+                        };
+                        format_binding_display(binding)
                     };
-                    let resp = button.response();
-                    if recording && focus_pending.as_deref() == Some(id.as_str()) {
-                        ui.focus(&resp);
-                        if resp.focused() {
-                            *focus_pending = None;
+                    row(ui, item.label.as_str(), None, |ui| {
+                        if item.editable {
+                            let button = ui.button(shown_binding.as_str()).small();
+                            let button = if recording {
+                                button.tooltip(tr0("ui.runtime.011"))
+                            } else {
+                                button
+                            };
+                            let resp = button.response();
+                            if recording && focus_pending.as_deref() == Some(id.as_str()) {
+                                ui.focus(&resp);
+                                if resp.focused() {
+                                    *focus_pending = None;
+                                }
+                            }
+                            if resp.clicked() && !recording {
+                                actions.push(SettingsAction::StartRecording(id.clone()));
+                            }
+                            if editing
+                                && draft.is_some()
+                                && ui.button(tr0("settings.save")).small().primary().clicked()
+                            {
+                                actions.push(SettingsAction::SaveShortcut(id.clone()));
+                            }
+                            if (recording || (editing && draft.is_some()))
+                                && ui.button(tr0("settings.cancel")).small().ghost().clicked()
+                            {
+                                actions.push(SettingsAction::CancelRecording);
+                            }
+                            if (item.binding != item.default_binding || editing || recording)
+                                && ui
+                                    .button(tr0("ui.runtime.135"))
+                                    .small()
+                                    .ghost()
+                                    .tooltip(tr(
+                                        "ui.runtime.133",
+                                        std::slice::from_ref(&item.label),
+                                    ))
+                                    .clicked()
+                            {
+                                actions.push(SettingsAction::ResetShortcut(id.clone()));
+                            }
+                        } else {
+                            ui.button(shown_binding.as_str())
+                                .small()
+                                .disabled(true)
+                                .tooltip(tr0("ui.runtime.212"));
+                        }
+                    });
+                    if recording {
+                        if let Some(error) = &state.recording_error {
+                            ui.row()
+                                .w_fill()
+                                .px(16)
+                                .pb(10)
+                                .children(|ui| note(ui, error));
+                        }
+                    } else if editing {
+                        if let Some(error) = &state.error {
+                            ui.row()
+                                .w_fill()
+                                .px(16)
+                                .pb(10)
+                                .children(|ui| note(ui, error));
                         }
                     }
-                    if resp.clicked() && !recording {
-                        actions.push(SettingsAction::StartRecording(id.clone()));
-                    }
-                    if editing
-                        && draft.is_some()
-                        && ui.button(tr0("settings.save")).primary().clicked()
-                    {
-                        actions.push(SettingsAction::SaveShortcut(id.clone()));
-                    }
-                    if (recording || (editing && draft.is_some()))
-                        && ui.button(tr0("settings.cancel")).ghost().clicked()
-                    {
-                        actions.push(SettingsAction::CancelRecording);
-                    }
-                    if (item.binding != item.default_binding || editing || recording)
-                        && ui
-                            .button(tr0("ui.runtime.135"))
-                            .ghost()
-                            .tooltip(tr("ui.runtime.133", std::slice::from_ref(&item.label)))
-                            .clicked()
-                    {
-                        actions.push(SettingsAction::ResetShortcut(id.clone()));
-                    }
-                } else {
-                    ui.button(shown_binding.as_str())
-                        .disabled(true)
-                        .tooltip(tr0("ui.runtime.212"));
                 }
             });
-            if recording {
-                if let Some(error) = &state.recording_error {
-                    ui.row()
-                        .w_fill()
-                        .px(16)
-                        .pb(10)
-                        .children(|ui| note(ui, error));
-                }
-            } else if editing {
-                if let Some(error) = &state.error {
-                    ui.row()
-                        .w_fill()
-                        .px(16)
-                        .pb(10)
-                        .children(|ui| note(ui, error));
-                }
-            }
-        }
-    });
+        });
+        start = end;
+    }
 }
 
 // ---------- 关于页 ----------
 
 const REPO_URL: &str = "https://github.com/LevantLaw/Finder-Rust";
 
+/// 关于页顶部的应用 logo，只解码一次。
+static APP_LOGO: std::sync::LazyLock<Option<cpui::Bitmap>> = std::sync::LazyLock::new(|| {
+    cpui::Bitmap::from_png(include_bytes!("../assets/app-icon/128x128.png")).ok()
+});
+
+/// 关于页专属头部：左侧返回按钮，右侧一行结论文字（已是最新 / 发现新版本等）。
+fn render_about_header(
+    ui: &mut Ui<'_>,
+    update: &crate::state::UpdateView,
+    actions: &mut Vec<SettingsAction>,
+) {
+    ui.row().w_fill().items_center().gap(8).children(|ui| {
+        let back_icon = crate::icons::glyph_for(ui, "back", ui.theme().font_size_sm + 2.0);
+        if ui
+            .button(tr0("settings.about.back"))
+            .small()
+            .ghost()
+            .icon(back_icon)
+            .clicked()
+        {
+            actions.push(SettingsAction::AboutBack);
+        }
+        ui.spacer();
+        ui.text(update_conclusion(update)).text_sm().muted();
+    });
+}
+
+/// 更新状态的一句话结论，显示在关于页顶部。
+fn update_conclusion(update: &crate::state::UpdateView) -> String {
+    use crate::state::UpdatePhase;
+    match update.phase {
+        UpdatePhase::Idle => tr0("settings.about.update_idle"),
+        UpdatePhase::Checking => tr0("ui.695"),
+        UpdatePhase::UpToDate => tr0("ui.685"),
+        UpdatePhase::Available => tr("ui.687", std::slice::from_ref(&update.version)),
+        UpdatePhase::Downloading => tr0("ui.682"),
+        UpdatePhase::Downloaded => tr0("settings.update.restart_title"),
+        UpdatePhase::Failed => tr0("settings.update.failed"),
+    }
+}
+
+/// 更新日志区的标题和正文：发现新版本时展示新版本说明，否则展示当前已安装版本的更新日志。
+fn release_notes(update: &crate::state::UpdateView, current: &str) -> (String, String) {
+    use crate::state::UpdatePhase;
+    if update.phase == UpdatePhase::Available {
+        let title = tr("ui.693", std::slice::from_ref(&update.version));
+        let notes = update.notes.trim();
+        let body = if notes.is_empty() {
+            tr0("ui.692")
+        } else {
+            crate::logic::update::plain_notes(notes)
+        };
+        return (title, body);
+    }
+    let title = tr("ui.693", &[current.to_string()]);
+    let body =
+        crate::logic::update::changelog_for_version(crate::logic::update::CHANGELOG, current)
+            .map(|text| crate::logic::update::plain_notes(&text))
+            .unwrap_or_else(|| tr0("ui.691"));
+    (title, body)
+}
+
 fn render_about(
     ui: &mut Ui<'_>,
     d: &mut crate::state::AboutData,
+    update: &mut crate::state::UpdateView,
+    notes_open: &mut bool,
     migration: &mut MigrationState,
     actions: &mut Vec<SettingsAction>,
 ) {
-    group(ui, |ui| {
-        row(ui, tr0("p2.about.version"), None, |ui| {
-            ui.text(&d.info.app_version).text_sm().mono().selectable();
-        });
-        ui.separator();
-        row(ui, tr0("p2.about.repo"), None, |ui| {
-            if ui.button(REPO_URL).ghost().small().clicked() {
-                actions.push(SettingsAction::OpenGithub);
-            }
+    // 顶部：logo、应用名、版本号与更新按钮。
+    ui.row().w_fill().items_center().gap(16).children(|ui| {
+        if let Some(logo) = APP_LOGO.as_ref() {
+            ui.image(logo).size(72.0, 72.0).alt("Finder-Rust");
+        }
+        ui.column().gap(4).children(|ui| {
+            ui.heading("Finder-Rust");
+            ui.row().items_center().gap(8).children(|ui| {
+                ui.text(tr(
+                    "settings.version",
+                    std::slice::from_ref(&d.info.app_version),
+                ))
+                .text_sm()
+                .muted();
+                render_update_control(ui, update, actions);
+            });
         });
     });
 
-    group(ui, |ui| {
-        let mut first = true;
-        for (label_key, value) in [
-            ("p2.about.settingsDb", d.info.db_path.as_str()),
-            ("p2.about.searchDb", d.info.search_db_path.as_str()),
-            ("p2.about.tagsDb", d.info.tags_db_path.as_str()),
-        ] {
-            if !first {
-                ui.separator();
-            }
-            first = false;
-            row(ui, tr0(label_key), None, |ui| {
-                ui.text(value).text_sm().mono().truncate().selectable();
-            });
-        }
+    let mut auto_check = d.auto_check;
+    let mut auto_download = d.auto_download;
+    section(ui, tr0("settings.about.auto_update"), |ui| {
+        group(ui, |ui| {
+            row(
+                ui,
+                tr0("settings.about.auto_check"),
+                Some(&tr0("settings.about.auto_check_desc")),
+                |ui| {
+                    if row_switch(ui, &mut auto_check, &tr0("settings.about.auto_check")) {
+                        actions.push(SettingsAction::BoolChanged {
+                            key: "update_auto_check".into(),
+                            value: auto_check,
+                        });
+                    }
+                },
+            );
+            ui.separator();
+            row(
+                ui,
+                tr0("settings.about.auto_download"),
+                Some(&tr0("settings.about.auto_download_desc")),
+                |ui| {
+                    if row_switch(ui, &mut auto_download, &tr0("settings.about.auto_download")) {
+                        actions.push(SettingsAction::BoolChanged {
+                            key: "update_auto_download".into(),
+                            value: auto_download,
+                        });
+                    }
+                },
+            );
+        });
     });
+
+    section(ui, tr0("settings.about.links"), |ui| {
+        group(ui, |ui| {
+            row(ui, tr0("p2.about.repo"), Some(REPO_URL), |ui| {
+                let icon =
+                    crate::icons::glyph_for(ui, "arrow-up-right", ui.theme().font_size_sm + 2.0);
+                if ui
+                    .button(REPO_URL)
+                    .icon(icon)
+                    .link()
+                    .small()
+                    .icon_only()
+                    .tooltip(REPO_URL)
+                    .clicked()
+                {
+                    actions.push(SettingsAction::OpenGithub);
+                }
+            });
+            ui.separator();
+            // 设置、搜索、标签三个数据库都在同一个应用数据目录里：合并成一项，右侧直达目录。
+            let data_dir = data_directory(&d.info.db_path);
+            row(ui, tr0("settings.about.data"), data_dir.as_deref(), |ui| {
+                let icon = crate::icons::glyph_for(ui, "locate", ui.theme().font_size_sm + 2.0);
+                if ui
+                    .button(tr0("home.action.openPath"))
+                    .icon(icon)
+                    .small()
+                    .ghost()
+                    .icon_only()
+                    .tooltip(tr0("home.action.openPath"))
+                    .clicked()
+                {
+                    actions.push(SettingsAction::OpenDataDir);
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.about.release_notes"), None, |ui| {
+                let label = if *notes_open {
+                    tr0("settings.about.collapse")
+                } else {
+                    tr0("settings.about.view")
+                };
+                if ui.button(label).link().small().clicked() {
+                    actions.push(SettingsAction::ToggleAboutNotes);
+                }
+            });
+            if *notes_open {
+                let (title, body) = release_notes(update, &d.info.app_version);
+                ui.separator();
+                ui.column().w_fill().gap(4).px(12).py(8).children(|ui| {
+                    ui.text(title).text_sm().font_semibold();
+                    ui.text(body).text_sm().selectable();
+                });
+            }
+        });
+    });
+    if let Some(error) = update.error.as_deref() {
+        note(ui, error);
+    }
 
     let has_migration = migration.error.is_some()
         || migration.notice.is_some()
@@ -1533,6 +1895,60 @@ fn render_about(
         crate::migration_ui::render(ui, migration, &mut migration_actions);
         for action in migration_actions {
             actions.push(SettingsAction::Migration(action));
+        }
+    }
+}
+
+/// 数据库文件所在的用户数据目录（显示为 `~/...` 的短路径）。
+fn data_directory(db_path: &str) -> Option<String> {
+    let parent = std::path::Path::new(db_path).parent()?;
+    let text = parent.to_string_lossy().into_owned();
+    Some(crate::logic::path::display_path(
+        &text,
+        std::env::var("HOME").ok().as_deref(),
+    ))
+}
+
+/// 版本号右侧的更新控件：按钮随检查/下载阶段变化。
+fn render_update_control(
+    ui: &mut Ui<'_>,
+    update: &mut crate::state::UpdateView,
+    actions: &mut Vec<SettingsAction>,
+) {
+    use crate::state::UpdatePhase;
+    match update.phase {
+        UpdatePhase::Idle | UpdatePhase::UpToDate => {
+            if ui.button(tr0("settings.update.check")).small().clicked() {
+                actions.push(SettingsAction::CheckUpdate);
+            }
+        }
+        UpdatePhase::Checking => {
+            ui.spinner();
+            ui.text(tr0("ui.695")).text_sm().muted();
+        }
+        UpdatePhase::Available => {
+            if ui.button(tr0("ui.696")).small().primary().clicked() {
+                actions.push(SettingsAction::StartUpdateDownload);
+            }
+        }
+        UpdatePhase::Downloading => {
+            ui.spinner();
+            ui.text(tr0("ui.682")).text_sm().muted();
+        }
+        UpdatePhase::Downloaded => {
+            if ui
+                .button(tr0("settings.update.restart_confirm"))
+                .small()
+                .primary()
+                .clicked()
+            {
+                actions.push(SettingsAction::RestartToUpdateRequested);
+            }
+        }
+        UpdatePhase::Failed => {
+            if ui.button(tr0("ui.697")).small().clicked() {
+                actions.push(SettingsAction::RetryUpdate);
+            }
         }
     }
 }

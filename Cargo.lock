@@ -75,7 +75,7 @@ dependencies = [
  "accesskit_consumer",
  "hashbrown",
  "objc2 0.5.3",
- "objc2-app-kit",
+ "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
 ]
 
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "app-services"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "cc",
  "contracts",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "contracts"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -759,7 +759,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "delivery"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "base64",
  "contracts",
@@ -951,7 +951,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "finder-desktop"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "app-services",
  "base64",
@@ -1070,7 +1070,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "fs-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "notify",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "icons"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
 ]
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "integration-tests"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "delivery",
@@ -1398,6 +1398,7 @@ dependencies = [
  "search",
  "serde_json",
  "settings",
+ "system",
  "tags",
 ]
 
@@ -1661,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "migrate"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "serde",
@@ -1732,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "network"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "serde",
@@ -1836,10 +1837,31 @@ dependencies = [
  "block2 0.5.1",
  "libc",
  "objc2 0.5.3",
- "objc2-core-data",
- "objc2-core-image",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-quartz-core 0.2.2",
+]
+
+[[package]]
+name = "objc2-app-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-cloud-kit 0.3.2",
+ "objc2-core-data 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-text",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -1853,6 +1875,17 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-cloud-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -1876,6 +1909,17 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-data"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -1915,6 +1959,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-image"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-location"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1943,8 +1997,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
 dependencies = [
  "bitflags 2.13.2",
+ "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
+]
+
+[[package]]
+name = "objc2-core-video"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -1999,7 +2067,7 @@ checksum = "a1a1ae721c5e35be65f01a03b6d2ac13a54cb4fa70d8a5da293d7b0020261398"
 dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-app-kit",
+ "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
 ]
 
@@ -2059,9 +2127,9 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-cloud-kit",
- "objc2-core-data",
- "objc2-core-image",
+ "objc2-cloud-kit 0.2.2",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
  "objc2-link-presentation",
@@ -2287,7 +2355,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugins"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "serde_json",
@@ -2342,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "preview"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "flate2",
@@ -2486,7 +2554,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rename"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "chrono",
  "contracts",
@@ -2682,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "search"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "flate2",
@@ -2759,9 +2827,12 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rusqlite",
  "serde_json",
 ]
@@ -3025,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "cc",
  "contracts",
@@ -3035,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "tags"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "contracts",
  "rusqlite",
@@ -3829,7 +3900,7 @@ dependencies = [
  "memmap2",
  "ndk",
  "objc2 0.5.3",
- "objc2-app-kit",
+ "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-ui-kit",
  "orbclient",

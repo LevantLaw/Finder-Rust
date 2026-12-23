@@ -1,22 +1,145 @@
 use super::*;
 
+/// 窗格网格的分隔条最小尺寸（像素）。
+const MIN_PANE_WIDTH: f32 = 140.0;
+const MIN_PANE_HEIGHT: f32 = 100.0;
+
+struct PaneGrid {
+    columns: u32,
+    slots: Vec<PaneSlot>,
+    order: Vec<usize>,
+    multi: bool,
+}
+
+fn pane_row(app: &mut FinderApp, ui: &mut Ui<'_>, grid: &PaneGrid, pool: usize) {
+    ui.row()
+        .w_fill()
+        .h_fill()
+        .overflow_hidden()
+        .when(grid.multi, |row| row.rounded_lg())
+        .children(|ui| {
+            ui.column().w_fill().h_fill().children(|ui| {
+                app.render_pane(ui, pool);
+            });
+        });
+}
+
+/// 列内相邻行之间放竖直分隔条，行高取自 `sizes.rows[col]`。
+fn pane_rows_from(
+    app: &mut FinderApp,
+    ui: &mut Ui<'_>,
+    sizes: &mut PaneSizes,
+    grid: &PaneGrid,
+    col: usize,
+    column_slots: &[(usize, PaneSlot)],
+    start: usize,
+) {
+    if start + 1 >= column_slots.len() {
+        let (slot_index, _) = column_slots[start];
+        let pool = pane_pool_index(&grid.order, slot_index);
+        pane_row(app, ui, grid, pool);
+        return;
+    }
+    let mut height = sizes.rows[col][start];
+    ui.resizable(&mut height)
+        .vertical()
+        .borderless()
+        .min(MIN_PANE_HEIGHT)
+        .min_rest(MIN_PANE_HEIGHT)
+        .first(|ui| {
+            let (slot_index, _) = column_slots[start];
+            let pool = pane_pool_index(&grid.order, slot_index);
+            pane_row(app, ui, grid, pool);
+        })
+        .second(|ui| {
+            pane_rows_from(app, ui, sizes, grid, col, column_slots, start + 1);
+        });
+    sizes.rows[col][start] = height;
+}
+
+fn pane_column(
+    app: &mut FinderApp,
+    ui: &mut Ui<'_>,
+    sizes: &mut PaneSizes,
+    grid: &PaneGrid,
+    col: usize,
+) {
+    let mut column_slots: Vec<(usize, PaneSlot)> = grid
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| slot.col == col as u32)
+        .map(|(index, slot)| (index, *slot))
+        .collect();
+    column_slots.sort_by_key(|(_, slot)| slot.row);
+    if column_slots.is_empty() {
+        return;
+    }
+    ui.column().h_fill().w_fill().children(|ui| {
+        pane_rows_from(app, ui, sizes, grid, col, &column_slots, 0);
+    });
+}
+
+/// 相邻列之间放横向分隔条，列宽取自 `sizes.columns`。
+fn pane_columns_from(
+    app: &mut FinderApp,
+    ui: &mut Ui<'_>,
+    sizes: &mut PaneSizes,
+    grid: &PaneGrid,
+    col: usize,
+) {
+    if col + 1 >= grid.columns as usize {
+        pane_column(app, ui, sizes, grid, col);
+        return;
+    }
+    let mut width = sizes.columns[col];
+    ui.resizable(&mut width)
+        .borderless()
+        .min(MIN_PANE_WIDTH)
+        .min_rest(MIN_PANE_WIDTH)
+        .first(|ui| pane_column(app, ui, sizes, grid, col))
+        .second(|ui| pane_columns_from(app, ui, sizes, grid, col + 1));
+    sizes.columns[col] = width;
+}
+
 impl FinderApp {
     pub(super) fn pane_area(&mut self, ui: &mut Ui<'_>) {
         self.sync_side_panel();
         let show_panel = self.side_panel.visible;
         let panel_width = clamp_side_panel_width(self.side_panel.width);
         let def = pane_layout_def(self.window.layout);
-        let col_weights = def.column_weights.clone();
         let order = self.window.order.clone();
         let slots = def.slots.clone();
         let theme = ui.theme();
-        // 原版 `.pane-layout.multi`：多窗格时四周留边、窗格间 8 像素间隙，单窗格用 1 像素间隙。
+        // 原版 `.pane-layout.multi`：多窗格时四周留边、窗格间由分隔条隔开，单窗格用 1 像素间隙。
         // 外层底色用窗口背景：单窗格圆角外不再露出灰色边框色块。
         let multi = slots.len() > 1;
-        let gap = if multi { 8.0 } else { 1.0 };
         // 窗格与左侧栏分割线、窗口另外三边留同样的间距。
         const OUTER_MARGIN: f32 = 8.0;
         let frame_bg = theme.background;
+        let (window_width, window_height) = ui.window_size();
+        let previous = self.window.pane_sizes.clone();
+        let mut sizes = std::mem::take(&mut self.window.pane_sizes);
+        sizes.fit(self.window.layout, &def, window_width, window_height);
+        let grid = PaneGrid {
+            columns: def.columns,
+            slots,
+            order,
+            multi,
+        };
+        let mut render = |app: &mut FinderApp, ui: &mut Ui<'_>| {
+            ui.column().fill().bg(frame_bg).children(|ui| {
+                ui.row()
+                    .fill()
+                    .overflow_hidden()
+                    .ml(1.0)
+                    .mr(OUTER_MARGIN)
+                    .my(OUTER_MARGIN)
+                    .children(|ui| {
+                        pane_columns_from(app, ui, &mut sizes, &grid, 0);
+                    });
+            });
+        };
         if show_panel {
             let mode = self.side_panel.mode;
             let mut width_slot = panel_width;
@@ -25,62 +148,7 @@ impl FinderApp {
                 .size_second()
                 .min(240.0)
                 .max(560.0)
-                .first(|ui| {
-                    ui.column().fill().bg(frame_bg).children(|ui| {
-                        ui.row()
-                            .fill()
-                            .overflow_hidden()
-                            .gap(gap)
-                            .ml(1.0)
-                            .mr(OUTER_MARGIN)
-                            .my(OUTER_MARGIN)
-                            .children(|ui| {
-                                for col in 0..def.columns {
-                                    let weight = col_weights
-                                        .as_ref()
-                                        .and_then(|weights| weights.get(col as usize).copied())
-                                        .unwrap_or(1)
-                                        as f32;
-                                    let mut column_slots: Vec<(usize, PaneSlot)> = slots
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, slot)| slot.col == col)
-                                        .map(|(index, slot)| (index, *slot))
-                                        .collect();
-                                    column_slots.sort_by_key(|(_, slot)| slot.row);
-                                    let single = column_slots.len() == 1;
-                                    ui.column()
-                                        .h_fill()
-                                        .w(Sizing::Grow(weight))
-                                        .gap(gap)
-                                        .children(|ui| {
-                                            for (slot_index, slot) in column_slots {
-                                                let pool = pane_pool_index(&order, slot_index);
-                                                let height = if single {
-                                                    Sizing::FILL
-                                                } else {
-                                                    Sizing::Grow(slot.row_span as f32)
-                                                };
-                                                // 外层用可裁剪的行包住：多窗格时窗格列才能按权重收窄，
-                                                // 窗格内过宽的列像原版一样被裁掉，而不是把后面的窗格挤出窗口。
-                                                ui.row()
-                                                    .w_fill()
-                                                    .h(height)
-                                                    .overflow_hidden()
-                                                    .when(multi, |row| row.rounded_lg())
-                                                    .children(|ui| {
-                                                        ui.column().w_fill().h_fill().children(
-                                                            |ui| {
-                                                                self.render_pane(ui, pool);
-                                                            },
-                                                        );
-                                                    });
-                                            }
-                                        });
-                                }
-                            });
-                    });
-                })
+                .first(|ui| render(self, ui))
                 .second(|ui| match mode {
                     PanelMode::Preview => self.render_preview_panel(ui),
                     PanelMode::Info => self.render_info_panel(ui),
@@ -88,55 +156,12 @@ impl FinderApp {
             // 拖拽后的宽度钳制到范围内（resizable 内部已限制，这里兜底）。
             self.side_panel.width = clamp_side_panel_width(width_slot);
         } else {
-            ui.column().fill().bg(frame_bg).children(|ui| {
-                ui.row()
-                    .fill()
-                    .overflow_hidden()
-                    .gap(gap)
-                    .ml(1.0)
-                    .mr(OUTER_MARGIN)
-                    .my(OUTER_MARGIN)
-                    .children(|ui| {
-                        for col in 0..def.columns {
-                            let weight = col_weights
-                                .as_ref()
-                                .and_then(|weights| weights.get(col as usize).copied())
-                                .unwrap_or(1) as f32;
-                            let mut column_slots: Vec<(usize, PaneSlot)> = slots
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, slot)| slot.col == col)
-                                .map(|(index, slot)| (index, *slot))
-                                .collect();
-                            column_slots.sort_by_key(|(_, slot)| slot.row);
-                            let single = column_slots.len() == 1;
-                            ui.column()
-                                .h_fill()
-                                .w(Sizing::Grow(weight))
-                                .gap(gap)
-                                .children(|ui| {
-                                    for (slot_index, slot) in column_slots {
-                                        let pool = pane_pool_index(&order, slot_index);
-                                        let height = if single {
-                                            Sizing::FILL
-                                        } else {
-                                            Sizing::Grow(slot.row_span as f32)
-                                        };
-                                        ui.row()
-                                            .w_fill()
-                                            .h(height)
-                                            .overflow_hidden()
-                                            .when(multi, |row| row.rounded_lg())
-                                            .children(|ui| {
-                                                ui.column().w_fill().h_fill().children(|ui| {
-                                                    self.render_pane(ui, pool);
-                                                });
-                                            });
-                                    }
-                                });
-                        }
-                    });
-            });
+            render(self, ui);
+        }
+        let changed_by_user = !previous.columns.is_empty() && previous != sizes;
+        self.window.pane_sizes = sizes;
+        if changed_by_user {
+            self.schedule_session_save();
         }
     }
 }
@@ -184,7 +209,6 @@ impl FinderApp {
         let airdrop_available = self.airdrop_available;
         let localsend_available = self.localsend_available;
         let quicklook_ok = self.quicklook_ok();
-        let panel_mode = self.side_panel.visible.then_some(self.side_panel.mode);
         // 「移动到…」的固定目标：侧栏固定的路径加三个常用目录，去掉当前父目录与自身/子目录。
         let move_destinations: Vec<(String, String)> = {
             let mut candidates: Vec<(String, String)> = Vec::with_capacity(move_targets.len() + 3);
@@ -228,6 +252,7 @@ impl FinderApp {
         let tools_disks = &self.tools.disks;
         let mounts = &self.network.mounts;
         let (_, root) = {
+            let tag_name = self.tag_name_for_path(&self.window.panes[pool].path);
             let pane = &mut self.window.panes[pool];
             let images = &mut self.images;
             // 窗格整体圆角并裁剪：轮廓画在内容之上，活动窗格的高亮边缘连续不断。
@@ -247,9 +272,11 @@ impl FinderApp {
                         pane,
                         &mut actions,
                         &mut popup,
-                        &home_dir,
+                        ToolbarPath {
+                            home_dir: &home_dir,
+                            tag_name: tag_name.as_deref(),
+                        },
                         active,
-                        panel_mode,
                         compact,
                     );
                     // 内容区套一层可横向裁剪的行：窗格列的最小宽度不被列表表头等固定宽度内容撑大，
@@ -289,7 +316,33 @@ impl FinderApp {
                                     pane.pending_scroll = None;
                                 }
                             }
-                            views::render_with(ui, pane, &mut ctx, &mut extras);
+                            let pane_font = self.pane_font_size as f32;
+                            let mut pane_theme = ui.theme();
+                            pane_theme.font_size = pane_font;
+                            pane_theme.font_size_sm = (pane_font - 1.0).max(9.0);
+                            pane_theme.font_size_title = pane_font + 2.0;
+                            ui.with_theme(pane_theme, |ui| {
+                                views::render_with(ui, pane, &mut ctx, &mut extras);
+                            });
+                            // 框选矩形画在窗格内容之上（窗口坐标），不拦点击。
+                            if let (Some((sx, sy)), Some((px, py))) =
+                                (pane.marquee, ui.input().pointer)
+                            {
+                                if pane.marquee_moved {
+                                    let band = cpui::Rect::new(
+                                        sx.min(px),
+                                        sy.min(py),
+                                        (sx - px).abs(),
+                                        (sy - py).abs(),
+                                    );
+                                    let accent = ui.theme().accent;
+                                    ui.overlay(cpui::Place::At(band.x, band.y))
+                                        .size(band.w, band.h)
+                                        .bg(accent.alpha(0.12))
+                                        .border(1, accent)
+                                        .children(|_| {});
+                                }
+                            }
                             let clicked = extras.clicked_target.take();
                             let menu_target = clicked
                                 .as_ref()
@@ -332,84 +385,119 @@ impl FinderApp {
                                             } else {
                                                 let is_bundle = target.is_dir
                                                     && path.to_lowercase().ends_with(".app");
-                                                // 快捷行：重命名 / 复制 / 剪切 / 删除（对应旧前端 quickAction）。
+                                                // 快捷行：重命名 / 复制 / 剪切 / 删除，一行纯图标按钮，悬停显示名称与快捷键。
                                                 let rename_label = if selected.len() > 1 {
                                                     tr("ui.349", &[selected.len().to_string()])
                                                 } else {
                                                     tr0("ui.325")
                                                 };
-                                                let ic_rename = glyph_for_color(
-                                                    ui,
-                                                    "rename",
-                                                    theme.foreground,
-                                                    14.0,
-                                                );
-                                                if ui
-                                                    .menu_item(rename_label)
-                                                    .icon(ic_rename)
-                                                    .shortcut(Shortcut::parse("enter").unwrap())
-                                                    .disabled(!has_selection)
-                                                    .clicked()
-                                                {
-                                                    let action = if selected.len() > 1 {
-                                                        FileAction::BatchRename
-                                                    } else {
-                                                        FileAction::Rename(Some(path.clone()))
-                                                    };
-                                                    actions.push(PaneAction::FileAction(action));
-                                                }
-                                                let ic_copy = glyph_for_color(
-                                                    ui,
-                                                    "copy",
-                                                    theme.foreground,
-                                                    14.0,
-                                                );
-                                                if ui
-                                                    .menu_item(tr0("ui.348"))
-                                                    .icon(ic_copy)
-                                                    .shortcut(Shortcut::parse("cmd-c").unwrap())
-                                                    .disabled(!has_selection)
-                                                    .clicked()
-                                                {
-                                                    actions.push(PaneAction::FileAction(
-                                                        FileAction::Copy,
-                                                    ));
-                                                }
-                                                let ic_cut = glyph_for_color(
-                                                    ui,
-                                                    "cut",
-                                                    theme.foreground,
-                                                    14.0,
-                                                );
-                                                if ui
-                                                    .menu_item(tr0("ui.007"))
-                                                    .icon(ic_cut)
-                                                    .shortcut(Shortcut::parse("cmd-x").unwrap())
-                                                    .disabled(!has_selection)
-                                                    .clicked()
-                                                {
-                                                    actions.push(PaneAction::FileAction(
-                                                        FileAction::Cut,
-                                                    ));
-                                                }
-                                                let ic_delete = glyph_for_color(
-                                                    ui,
-                                                    "delete",
-                                                    theme.foreground,
-                                                    14.0,
-                                                );
-                                                if ui
-                                                    .menu_item(tr0("ui.024"))
-                                                    .icon(ic_delete)
-                                                    .shortcut(
-                                                        Shortcut::parse("cmd-backspace").unwrap(),
+                                                let tip = |label: &str, keys: &str| {
+                                                    format!(
+                                                        "{label} ({})",
+                                                        Shortcut::parse(keys).unwrap()
                                                     )
-                                                    .clicked()
-                                                {
-                                                    actions.push(PaneAction::FileAction(
-                                                        FileAction::Delete,
-                                                    ));
-                                                }
+                                                };
+                                                ui.row()
+                                                    .w_fill()
+                                                    .gap(2)
+                                                    .px(4)
+                                                    .pt(2)
+                                                    .pb(2)
+                                                    .children(|ui| {
+                                                        let ic_rename = glyph_for_color(
+                                                            ui,
+                                                            "rename",
+                                                            theme.foreground,
+                                                            14.0,
+                                                        );
+                                                        if ui
+                                                            .button(rename_label.clone())
+                                                            .icon(ic_rename)
+                                                            .ghost()
+                                                            .small()
+                                                            .icon_only()
+                                                            .tooltip(tip(&rename_label, "enter"))
+                                                            .disabled(!has_selection)
+                                                            .clicked()
+                                                        {
+                                                            let action = if selected.len() > 1 {
+                                                                FileAction::BatchRename
+                                                            } else {
+                                                                FileAction::Rename(Some(
+                                                                    path.clone(),
+                                                                ))
+                                                            };
+                                                            actions.push(PaneAction::FileAction(
+                                                                action,
+                                                            ));
+                                                            ui.close_menu();
+                                                        }
+                                                        let ic_copy = glyph_for_color(
+                                                            ui,
+                                                            "copy",
+                                                            theme.foreground,
+                                                            14.0,
+                                                        );
+                                                        if ui
+                                                            .button(tr0("ui.348"))
+                                                            .icon(ic_copy)
+                                                            .ghost()
+                                                            .small()
+                                                            .icon_only()
+                                                            .tooltip(tip(&tr0("ui.348"), "cmd-c"))
+                                                            .disabled(!has_selection)
+                                                            .clicked()
+                                                        {
+                                                            actions.push(PaneAction::FileAction(
+                                                                FileAction::Copy,
+                                                            ));
+                                                            ui.close_menu();
+                                                        }
+                                                        let ic_cut = glyph_for_color(
+                                                            ui,
+                                                            "cut",
+                                                            theme.foreground,
+                                                            14.0,
+                                                        );
+                                                        if ui
+                                                            .button(tr0("ui.007"))
+                                                            .icon(ic_cut)
+                                                            .ghost()
+                                                            .small()
+                                                            .icon_only()
+                                                            .tooltip(tip(&tr0("ui.007"), "cmd-x"))
+                                                            .disabled(!has_selection)
+                                                            .clicked()
+                                                        {
+                                                            actions.push(PaneAction::FileAction(
+                                                                FileAction::Cut,
+                                                            ));
+                                                            ui.close_menu();
+                                                        }
+                                                        let ic_delete = glyph_for_color(
+                                                            ui,
+                                                            "delete",
+                                                            theme.foreground,
+                                                            14.0,
+                                                        );
+                                                        if ui
+                                                            .button(tr0("ui.024"))
+                                                            .icon(ic_delete)
+                                                            .ghost()
+                                                            .small()
+                                                            .icon_only()
+                                                            .tooltip(tip(
+                                                                &tr0("ui.024"),
+                                                                "cmd-backspace",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            actions.push(PaneAction::FileAction(
+                                                                FileAction::Delete,
+                                                            ));
+                                                            ui.close_menu();
+                                                        }
+                                                    });
                                                 ui.menu_separator();
                                                 let ic_open = glyph_for_color(
                                                     ui,
@@ -420,6 +508,7 @@ impl FinderApp {
                                                 if ui
                                                     .menu_item(tr0("p2.contextOpen"))
                                                     .icon(ic_open)
+                                                    .shortcut(Shortcut::parse("cmd-o").unwrap())
                                                     .clicked()
                                                 {
                                                     actions.push(PaneAction::Open {
@@ -450,100 +539,92 @@ impl FinderApp {
                                                     theme.foreground,
                                                     14.0,
                                                 );
-                                                ui.submenu(tr0("ui.180"))
+                                                // 按住 Option：菜单变成「始终以此方式打开」，
+                                                // 选中应用时同时设为该扩展名的默认应用。
+                                                let always = ui.input().alt;
+                                                let always_ext =
+                                                    super::app_icons::open_with_extension(path);
+                                                let open_with_label = if always {
+                                                    tr0("ui-756")
+                                                } else {
+                                                    tr0("ui.180")
+                                                };
+                                                ui.submenu(open_with_label)
                                                     .icon(ic_open_with)
+                                                    .min_width(super::PICKER_WIDTH)
                                                     .children(|ui| {
-                                                        let mut shown = HashSet::new();
-                                                        // 已配置但未置顶的普通应用。
-                                                        for app in &open_with_apps {
-                                                            if app.is_top_level
-                                                                || is_builtin_open_with(
-                                                                    &app.bundle_id,
-                                                                )
-                                                            {
-                                                                continue;
-                                                            }
-                                                            shown.insert(app.bundle_id.clone());
-                                                            if ui.menu_item(&app.label).clicked() {
-                                                                actions.push(
-                                                                    PaneAction::OpenWith {
-                                                                        paths: selected.clone(),
-                                                                        bundle_id: app
-                                                                            .bundle_id
-                                                                            .clone(),
-                                                                    },
+                                                        let theme =
+                                                            super::compact_menu_theme(ui.theme());
+                                                        ui.with_theme(theme, |ui| {
+                                                            let mut shown = HashSet::new();
+                                                            // 已配置但未置顶的普通应用。
+                                                            for app in &open_with_apps {
+                                                                if app.is_top_level
+                                                                    || is_builtin_open_with(
+                                                                        &app.bundle_id,
+                                                                    )
+                                                                {
+                                                                    continue;
+                                                                }
+                                                                shown.insert(app.bundle_id.clone());
+                                                                let ic =
+                                                                super::app_icons::open_with_icon(
+                                                                    ui,
+                                                                    app.icon_base64.as_deref(),
                                                                 );
-                                                            }
-                                                        }
-                                                        // 置顶的内置动作（在 Finder 中显示 / 在终端中打开）。
-                                                        for app in &open_with_apps {
-                                                            if !app.is_top_level
-                                                                || !is_builtin_open_with(
-                                                                    &app.bundle_id,
-                                                                )
-                                                            {
-                                                                continue;
-                                                            }
-                                                            shown.insert(app.bundle_id.clone());
-                                                            if app.bundle_id
-                                                                == BUILTIN_REVEAL_IN_FINDER
-                                                            {
                                                                 if ui
-                                                                    .menu_item(tr0(
-                                                                        "ui.runtime.086",
-                                                                    ))
+                                                                    .menu_item(&app.label)
+                                                                    .icon(ic)
                                                                     .clicked()
                                                                 {
-                                                                    actions.push(
-                                                                        PaneAction::RevealInFinder {
-                                                                            paths: selected.clone(),
-                                                                        },
-                                                                    );
+                                                                    actions.push(open_with_action(
+                                                                        selected.clone(),
+                                                                        app.bundle_id.clone(),
+                                                                        always_ext.as_deref(),
+                                                                        always,
+                                                                    ));
                                                                 }
-                                                            } else if app.bundle_id
-                                                                == BUILTIN_OPEN_IN_TERMINAL
-                                                                && ui
-                                                                    .menu_item(tr0("ui.584"))
+                                                            }
+                                                            // 系统候选应用（去重，跳过内置动作）。
+                                                            for app in &open_with_candidates {
+                                                                if shown.contains(&app.bundle_id)
+                                                                    || is_builtin_open_with(
+                                                                        &app.bundle_id,
+                                                                    )
+                                                                {
+                                                                    continue;
+                                                                }
+                                                                shown.insert(app.bundle_id.clone());
+                                                                let ic =
+                                                                super::app_icons::open_with_icon(
+                                                                    ui,
+                                                                    app.icon_base64.as_deref(),
+                                                                );
+                                                                if ui
+                                                                    .menu_item(&app.name)
+                                                                    .icon(ic)
                                                                     .clicked()
+                                                                {
+                                                                    actions.push(open_with_action(
+                                                                        selected.clone(),
+                                                                        app.bundle_id.clone(),
+                                                                        always_ext.as_deref(),
+                                                                        always,
+                                                                    ));
+                                                                }
+                                                            }
+                                                            if !shown.is_empty() {
+                                                                ui.menu_separator();
+                                                            }
+                                                            if ui.menu_item(tr0("ui.755")).clicked()
                                                             {
                                                                 actions.push(
-                                                                    PaneAction::OpenInTerminal {
-                                                                        path: path.clone(),
-                                                                    },
-                                                                );
-                                                            }
-                                                        }
-                                                        // 系统候选应用（去重，跳过内置动作）。
-                                                        for app in &open_with_candidates {
-                                                            if shown.contains(&app.bundle_id)
-                                                                || is_builtin_open_with(
-                                                                    &app.bundle_id,
-                                                                )
-                                                            {
-                                                                continue;
-                                                            }
-                                                            shown.insert(app.bundle_id.clone());
-                                                            if ui.menu_item(&app.name).clicked() {
-                                                                actions.push(
-                                                                    PaneAction::OpenWith {
+                                                                    PaneAction::OpenWithOther {
                                                                         paths: selected.clone(),
-                                                                        bundle_id: app
-                                                                            .bundle_id
-                                                                            .clone(),
                                                                     },
                                                                 );
                                                             }
-                                                        }
-                                                        if !shown.is_empty() {
-                                                            ui.menu_separator();
-                                                        }
-                                                        if ui.menu_item(tr0("ui.755")).clicked() {
-                                                            actions.push(
-                                                                PaneAction::OpenWithOther {
-                                                                    paths: selected.clone(),
-                                                                },
-                                                            );
-                                                        }
+                                                        });
                                                     });
                                                 let ic_folder = glyph_for(ui, "folder", 14.0);
                                                 if is_bundle
@@ -618,13 +699,17 @@ impl FinderApp {
                                                     },
                                                 );
                                                 if airdrop_available || localsend_available {
-                                                    let ic_send = glyph_for(ui, "send", 14.0);
+                                                    let ic_send = glyph_for(ui, "share", 14.0);
+                                                    let ic_airdrop = glyph_for(ui, "airdrop", 14.0);
+                                                    let ic_localsend =
+                                                        glyph_for(ui, "localsend", 14.0);
                                                     ui.submenu(tr0("context.send"))
                                                         .icon(ic_send)
                                                         .children(|ui| {
                                                             if airdrop_available
                                                                 && ui
                                                                     .menu_item(tr0("airdrop.send"))
+                                                                    .icon(ic_airdrop)
                                                                     .disabled(!quicklook_ok)
                                                                     .clicked()
                                                             {
@@ -639,6 +724,7 @@ impl FinderApp {
                                                                     .menu_item(tr0(
                                                                         "localsend.send_by_ip",
                                                                     ))
+                                                                    .icon(ic_localsend)
                                                                     .clicked()
                                                             {
                                                                 actions.push(
@@ -660,6 +746,25 @@ impl FinderApp {
                                                         .push(PaneAction::SendToDelivery { paths });
                                                 }
                                                 ui.menu_separator();
+                                                let ic_shortcut = glyph_for_color(
+                                                    ui,
+                                                    "shortcut",
+                                                    theme.foreground,
+                                                    14.0,
+                                                );
+                                                if ui
+                                                    .menu_item(tr0("context.createShortcut"))
+                                                    .icon(ic_shortcut)
+                                                    .clicked()
+                                                {
+                                                    actions.push(PaneAction::CreateShortcut {
+                                                        paths: if selected.is_empty() {
+                                                            vec![path.clone()]
+                                                        } else {
+                                                            selected.clone()
+                                                        },
+                                                    });
+                                                }
                                                 let ic_copy_path = glyph_for_color(
                                                     ui,
                                                     "copy-path",
@@ -697,29 +802,15 @@ impl FinderApp {
                                                         path: path.clone(),
                                                     });
                                                 }
-                                                let ic_promise = glyph_for_color(
-                                                    ui,
-                                                    "copy",
-                                                    theme.foreground,
-                                                    14.0,
-                                                );
-                                                if !target.is_dir
-                                                    && ui
-                                                        .menu_item(tr0("p2.contextPromise"))
-                                                        .icon(ic_promise)
-                                                        .clicked()
-                                                {
-                                                    actions.push(PaneAction::CopyFilePromises {
-                                                        paths: selected.clone(),
-                                                    });
-                                                }
                                                 // 首层直接显示的打开方式：配置里置顶的内置动作在前，其后是置顶的普通应用。
                                                 ui.menu_separator();
                                                 for app in &open_with_apps {
                                                     if !app.is_top_level {
                                                         continue;
                                                     }
-                                                    if app.bundle_id == BUILTIN_REVEAL_IN_FINDER {
+                                                    if app.bundle_id == BUILTIN_REVEAL_IN_FINDER
+                                                        || info::is_finder_bundle(&app.bundle_id)
+                                                    {
                                                         let ic = glyph_for(ui, "folder", 14.0);
                                                         if ui
                                                             .menu_item(tr0("ui.runtime.086"))
@@ -734,6 +825,7 @@ impl FinderApp {
                                                         }
                                                     } else if app.bundle_id
                                                         == BUILTIN_OPEN_IN_TERMINAL
+                                                        || info::is_terminal_bundle(&app.bundle_id)
                                                     {
                                                         let ic = glyph_for_color(
                                                             ui,
@@ -753,21 +845,25 @@ impl FinderApp {
                                                             );
                                                         }
                                                     } else {
-                                                        let ic = glyph_for_color(
+                                                        let ic = super::app_icons::open_with_icon(
                                                             ui,
-                                                            "app-window",
-                                                            theme.foreground,
-                                                            14.0,
+                                                            app.icon_base64.as_deref(),
                                                         );
-                                                        let label = tr(
-                                                            "breadcrumb.open-app",
-                                                            std::slice::from_ref(&app.label),
-                                                        );
+                                                        let label = if always {
+                                                            tr0("ui-756")
+                                                        } else {
+                                                            tr(
+                                                                "breadcrumb.open-app",
+                                                                std::slice::from_ref(&app.label),
+                                                            )
+                                                        };
                                                         if ui.menu_item(label).icon(ic).clicked() {
-                                                            actions.push(PaneAction::OpenWith {
-                                                                paths: selected.clone(),
-                                                                bundle_id: app.bundle_id.clone(),
-                                                            });
+                                                            actions.push(open_with_action(
+                                                                selected.clone(),
+                                                                app.bundle_id.clone(),
+                                                                always_ext.as_deref(),
+                                                                always,
+                                                            ));
                                                         }
                                                     }
                                                 }
@@ -947,33 +1043,63 @@ impl FinderApp {
                                                     actions.push(PaneAction::Refresh);
                                                 }
                                                 ui.menu_separator();
-                                                ui.submenu(tr0("ui.180")).children(|ui| {
-                                                    let mut shown = HashSet::new();
-                                                    for app in &open_with_candidates {
-                                                        if !shown.insert(app.bundle_id.clone()) {
-                                                            continue;
+                                                let always = ui.input().alt;
+                                                let always_ext =
+                                                    super::app_icons::open_with_extension(&current);
+                                                ui.submenu(if always {
+                                                    tr0("ui-756")
+                                                } else {
+                                                    tr0("ui.180")
+                                                })
+                                                .min_width(super::PICKER_WIDTH)
+                                                .children(|ui| {
+                                                    let theme =
+                                                        super::compact_menu_theme(ui.theme());
+                                                    ui.with_theme(theme, |ui| {
+                                                        let mut shown = HashSet::new();
+                                                        for app in &open_with_candidates {
+                                                            if is_builtin_open_with(&app.bundle_id)
+                                                                || !shown
+                                                                    .insert(app.bundle_id.clone())
+                                                            {
+                                                                continue;
+                                                            }
+                                                            let ic =
+                                                                super::app_icons::open_with_icon(
+                                                                    ui,
+                                                                    app.icon_base64.as_deref(),
+                                                                );
+                                                            if ui
+                                                                .menu_item(&app.name)
+                                                                .icon(ic)
+                                                                .clicked()
+                                                            {
+                                                                actions.push(open_with_action(
+                                                                    vec![current.clone()],
+                                                                    app.bundle_id.clone(),
+                                                                    always_ext.as_deref(),
+                                                                    always,
+                                                                ));
+                                                            }
                                                         }
-                                                        if ui.menu_item(&app.name).clicked() {
-                                                            actions.push(PaneAction::OpenWith {
-                                                                paths: vec![current.clone()],
-                                                                bundle_id: app.bundle_id.clone(),
-                                                            });
+                                                        if !shown.is_empty() {
+                                                            ui.menu_separator();
                                                         }
-                                                    }
-                                                    if ui.menu_item(tr0("ui.584")).clicked() {
-                                                        actions.push(PaneAction::OpenInTerminal {
-                                                            path: current.clone(),
-                                                        });
-                                                    }
-                                                    if !shown.is_empty() {
-                                                        ui.menu_separator();
-                                                    }
-                                                    if ui.menu_item(tr0("ui.755")).clicked() {
-                                                        actions.push(PaneAction::OpenWithOther {
-                                                            paths: vec![current.clone()],
-                                                        });
-                                                    }
+                                                        if ui.menu_item(tr0("ui.755")).clicked() {
+                                                            actions.push(
+                                                                PaneAction::OpenWithOther {
+                                                                    paths: vec![current.clone()],
+                                                                },
+                                                            );
+                                                        }
+                                                    });
                                                 });
+                                                ui.menu_separator();
+                                                if ui.menu_item(tr0("ui.584")).clicked() {
+                                                    actions.push(PaneAction::OpenInTerminal {
+                                                        path: current.clone(),
+                                                    });
+                                                }
                                                 ui.menu_separator();
                                                 if ui.menu_item(tr0("ui.355")).clicked() {
                                                     ui.copy_text(current.clone());
@@ -1069,20 +1195,26 @@ impl cpui::Widget for LayoutChoice {
     }
 }
 
-/// 每个窗格自己的两行工具栏：导航/地址栏/子目录，视图/排序/缩放。
-#[allow(clippy::too_many_arguments)]
+/// 每个窗格自己的工具条：后退、前进、地址栏（最右端内嵌当前目录搜索）、子文件夹。
+/// 视图切换、排序、预览等按钮已统一移到窗口顶栏（`chrome.rs::top_bar`）。
+/// 工具条路径区需要的上下文：家目录与当前标签虚拟位置的标签名。
+pub(super) struct ToolbarPath<'a> {
+    pub(super) home_dir: &'a str,
+    pub(super) tag_name: Option<&'a str>,
+}
+
 pub(super) fn pane_toolbar(
     ui: &mut Ui<'_>,
     pane: &mut PaneState,
     actions: &mut Vec<PaneAction>,
     popup: &mut bool,
-    home_dir: &str,
+    path_context: ToolbarPath<'_>,
     active: bool,
-    panel_mode: Option<PanelMode>,
     compact: bool,
 ) {
+    let ToolbarPath { home_dir, tag_name } = path_context;
     let theme = ui.theme();
-    // 顶部两行工具条与底部状态栏同底色：普通状态用灰色，多窗格活动窗格用强调色淡底高亮，
+    // 工具条与底部状态栏同底色：普通状态用灰色，多窗格活动窗格用强调色淡底高亮，
     // 非活动窗格图标文字弱化；单窗格没有活动/非活动之分，保持灰色（compact 即多窗格）。
     let multi = compact;
     let highlighted = active && multi;
@@ -1098,11 +1230,9 @@ pub(super) fn pane_toolbar(
     }
     let can_back = can_go_back(&pane.history);
     let can_forward = can_go_forward(&pane.history);
-    let can_up = pane.path != TRASH_PATH && pane.path != "/";
 
     ui.with_theme(toolbar_theme, |ui| {
-        // 顶部工具条作为一个整体块：两行共用一个灰色（或高亮色）背景和轮廓边框，
-        // 与内容区、底部状态栏平级。
+        // 工具条作为一个整体块：与内容区、底部状态栏平级，共用底色和轮廓边框。
         ui.column()
             .w_fill()
             .bg(bar_bg)
@@ -1111,17 +1241,18 @@ pub(super) fn pane_toolbar(
                 ui.row()
                     .w_fill()
                     .h(40)
-                    .px(if compact { 8 } else { 12 })
-                    .gap(if compact { 6 } else { 8 })
+                    .px(if compact { 8 } else { 10 })
+                    .gap(if compact { 4 } else { 6 })
                     .items_center()
                     .children(|ui| {
-                        let icon_size = theme.font_size + 3.0;
+                        // 窗格内按钮比顶栏小一号（Tiny：高 20、图标槽 13）。
+                        let icon_size = theme.font_size_sm + 1.0;
                         let back_icon = glyph_for(ui, "back", icon_size);
                         if ui
                             .button(tr0("toolbar.back"))
                             .icon(back_icon)
                             .ghost()
-                            .small()
+                            .tiny()
                             .icon_only()
                             .tooltip(tr0("toolbar.back"))
                             .disabled(!can_back)
@@ -1134,7 +1265,7 @@ pub(super) fn pane_toolbar(
                             .button(tr0("toolbar.forward"))
                             .icon(forward_icon)
                             .ghost()
-                            .small()
+                            .tiny()
                             .icon_only()
                             .tooltip(tr0("toolbar.forward"))
                             .disabled(!can_forward)
@@ -1142,55 +1273,65 @@ pub(super) fn pane_toolbar(
                         {
                             actions.push(PaneAction::Forward);
                         }
-                        let up_icon = glyph_for(ui, "up", icon_size);
-                        if ui
-                            .button(tr0("toolbar.up"))
-                            .icon(up_icon)
-                            .ghost()
-                            .small()
-                            .icon_only()
-                            .tooltip(tr0("toolbar.up"))
-                            .disabled(!can_up)
-                            .clicked()
-                        {
-                            actions.push(PaneAction::Up);
-                        }
-                        let refresh_icon = glyph_for(ui, "refresh", icon_size);
-                        if ui
-                            .button(tr0("toolbar.refresh"))
-                            .icon(refresh_icon)
-                            .ghost()
-                            .small()
-                            .icon_only()
-                            .tooltip(tr0("toolbar.refresh"))
-                            .clicked()
-                        {
-                            actions.push(PaneAction::Refresh);
-                        }
 
+                        let search_icon = glyph_for(ui, "search", icon_size);
+                        let box_h = 26;
+                        let box_px = if compact { 4 } else { 6 };
                         if let Some(om) = pane.omnibox.as_mut() {
                             if ui.take_key(Key::Escape) {
                                 actions.push(PaneAction::CloseOmnibox);
                             }
                             let enter = ui.take_key(Key::Enter);
-                            let response = ui
-                                .text_input(&mut om.text)
+                            let mut submitted = false;
+                            let mut close = false;
+                            let mut search_clicked = false;
+                            ui.row()
                                 .w_fill()
-                                .aria_label(tr0("toolbar.editPath"))
-                                .response();
-                            if om.focus_pending {
-                                ui.focus(&response);
-                                let len = om.text.len();
-                                ui.select_text(&response, 0..len);
-                                if response.focused() {
-                                    om.focus_pending = false;
-                                }
-                            }
-                            let submitted = enter || response.submitted();
-                            if submitted {
+                                .h(box_h)
+                                .px(box_px)
+                                .gap(2)
+                                .rounded_md()
+                                .bordered()
+                                .overflow_hidden()
+                                .items_center()
+                                .focus_within(|style| style.ring(3, theme.ring))
+                                .children(|ui| {
+                                    let response = ui
+                                        .text_input(&mut om.text)
+                                        .w_fill()
+                                        .small()
+                                        .unframed()
+                                        .aria_label(tr0("toolbar.editPath"))
+                                        .response();
+                                    if om.focus_pending {
+                                        ui.focus(&response);
+                                        let len = om.text.len();
+                                        ui.select_text(&response, 0..len);
+                                        if response.focused() {
+                                            om.focus_pending = false;
+                                        }
+                                    }
+                                    submitted = enter || response.submitted();
+                                    if !om.focus_pending && !response.focused() {
+                                        // 点到别处或空白处失去焦点就收起地址栏，不再只能按 Esc。
+                                        close = true;
+                                    }
+                                    search_clicked = ui
+                                        .button(tr0("search.title"))
+                                        .icon(search_icon)
+                                        .ghost()
+                                        .tiny()
+                                        .icon_only()
+                                        .tooltip(tr0("search.title"))
+                                        .clicked();
+                                });
+                            if search_clicked {
+                                // 点放大镜：收起编辑框并打开当前目录搜索。
+                                actions.push(PaneAction::CloseOmnibox);
+                                actions.push(PaneAction::OpenSearch);
+                            } else if submitted {
                                 actions.push(PaneAction::SubmitOmnibox(om.text.clone()));
-                            } else if !om.focus_pending && !response.focused() {
-                                // 点到别处或空白处失去焦点就收起地址栏，不再只能按 Esc。
+                            } else if close {
                                 actions.push(PaneAction::CloseOmnibox);
                             }
                         } else {
@@ -1199,34 +1340,69 @@ pub(super) fn pane_toolbar(
                                     name: tr0("ui.173"),
                                     path: TRASH_PATH.to_owned(),
                                 }]
+                            } else if is_tag_path(&pane.path) {
+                                vec![
+                                    crate::logic::path::Crumb {
+                                        name: "~".to_owned(),
+                                        path: HOME_PATH.to_owned(),
+                                    },
+                                    crate::logic::path::Crumb {
+                                        name: tag_name
+                                            .map(str::to_owned)
+                                            .unwrap_or_else(|| pane.path.clone()),
+                                        path: pane.path.clone(),
+                                    },
+                                ]
                             } else {
                                 breadcrumb_segments(&pane.path, Some(home_dir))
                             };
                             let mut crumb_clicked = false;
+                            let mut search_clicked = false;
                             let ((), path_response) = ui
                                 .row()
                                 .w_fill()
-                                .h(30)
-                                .px(if compact { 6 } else { 8 })
+                                .h(box_h)
+                                .px(box_px)
+                                .gap(2)
                                 .rounded_md()
                                 .bordered()
                                 .overflow_hidden()
                                 .items_center()
                                 .children_with_response(|ui| {
-                                    ui.breadcrumb().children(|path| {
-                                        let last = crumbs.len().saturating_sub(1);
-                                        for (index, crumb) in crumbs.iter().enumerate() {
-                                            if index == last {
-                                                path.current(&crumb.name);
-                                            } else if path.item(&crumb.name).clicked() {
-                                                crumb_clicked = true;
-                                                actions
-                                                    .push(PaneAction::Navigate(crumb.path.clone()));
-                                            }
-                                        }
-                                    });
+                                    // 面包屑区域占满放大镜左边的空间，路径过长时在内部裁掉。
+                                    ui.row()
+                                        .w_fill()
+                                        .h_fill()
+                                        .overflow_hidden()
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.breadcrumb().children(|path| {
+                                                let last = crumbs.len().saturating_sub(1);
+                                                for (index, crumb) in crumbs.iter().enumerate() {
+                                                    if index == last {
+                                                        path.current(&crumb.name);
+                                                    } else if path.item(&crumb.name).clicked() {
+                                                        crumb_clicked = true;
+                                                        actions.push(PaneAction::Navigate(
+                                                            crumb.path.clone(),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    search_clicked = ui
+                                        .button(tr0("search.title"))
+                                        .icon(search_icon)
+                                        .ghost()
+                                        .tiny()
+                                        .icon_only()
+                                        .tooltip(tr0("search.title"))
+                                        .clicked();
                                 });
-                            if path_response.clicked() && !crumb_clicked {
+                            if search_clicked {
+                                // 点放大镜只触发当前目录搜索，不进入路径编辑。
+                                actions.push(PaneAction::OpenSearch);
+                            } else if path_response.clicked() && !crumb_clicked {
                                 actions.push(PaneAction::OpenOmnibox);
                             }
                         }
@@ -1236,6 +1412,7 @@ pub(super) fn pane_toolbar(
                             .button(tr0("toolbar.subfolders"))
                             .icon(subfolders_icon)
                             .ghost()
+                            .tiny()
                             .icon_only()
                             .tooltip(tr0("toolbar.subfolders"))
                             .response();
@@ -1260,232 +1437,6 @@ pub(super) fn pane_toolbar(
                                 });
                             }
                         });
-                    });
-
-                ui.row()
-                    .w_fill()
-                    .h(36)
-                    .px(if compact { 8 } else { 10 })
-                    .gap(if compact { 4 } else { 6 })
-                    .items_center()
-                    .children(|ui| {
-                        let icon_size = theme.font_size_sm + 2.0;
-                        if pane.path == TRASH_PATH {
-                            let trash_icon = glyph_for(ui, "trash", icon_size);
-                            if ui
-                                .button(tr0("ui.362"))
-                                .icon(trash_icon)
-                                .small()
-                                .danger()
-                                .clicked()
-                            {
-                                actions.push(PaneAction::FileAction(FileAction::EmptyTrash));
-                            }
-                        }
-                        ui.spacer();
-                        // 视图切换：与原版一致用分段控件，顺序为网格、列表、树形、分栏、画廊。
-                        let view_items: Vec<(ViewMode, &str, cpui::IconSource)> = [
-                            (ViewMode::Grid, "toolbar.gridView", "grid"),
-                            (ViewMode::List, "toolbar.listView", "list"),
-                            (ViewMode::Tree, "toolbar.treeView", "tree"),
-                            (ViewMode::Columns, "toolbar.columnsView", "columns"),
-                            (ViewMode::Gallery, "toolbar.galleryView", "gallery"),
-                        ]
-                        .into_iter()
-                        .map(|(mode, key, icon_name)| {
-                            (mode, key, glyph_for(ui, icon_name, icon_size))
-                        })
-                        .collect();
-                        let mut view_mode = pane.view_mode;
-                        let changed = ui
-                            .segmented(&mut view_mode)
-                            .small()
-                            .aria_label(tr0("toolbar.more.view"))
-                            .children(|group| {
-                                for (mode, key, icon) in view_items {
-                                    group
-                                        .item(mode, tr0(key))
-                                        .icon(icon)
-                                        .icon_only()
-                                        .tooltip(tr0(key));
-                                }
-                            });
-                        if changed && view_mode != pane.view_mode {
-                            actions.push(PaneAction::SetViewMode(view_mode));
-                        }
-                        let sort_icon = glyph_for(ui, "sort-updown", icon_size);
-                        let sort_button = ui
-                            .button(tr0("ui.017"))
-                            .icon(sort_icon)
-                            .small()
-                            .ghost()
-                            .icon_only()
-                            .tooltip(tr0("ui.017"))
-                            .response();
-                        ui.popover(&sort_button).w(300).children(|ui| {
-                            *popup = true;
-                            let sort = pane.sort;
-                            ui.column().gap(4).children(|ui| {
-                                ui.text(tr0("ui.018")).text_sm().muted();
-                                ui.row().gap(4).children(|ui| {
-                                    for (field, key) in [
-                                        (SortField::Name, "ui.010"),
-                                        (SortField::Modified, "ui.003"),
-                                        (SortField::Size, "ui.013"),
-                                        (SortField::Type, "ui.025"),
-                                    ] {
-                                        let active = sort.sort_field == field;
-                                        if ui
-                                            .button(tr0(key))
-                                            .small()
-                                            .aria_label(format_args!("Sort by {}", tr0(key)))
-                                            .when(active, |button| button.primary())
-                                            .when(!active, |button| button.ghost())
-                                            .clicked()
-                                        {
-                                            actions.push(PaneAction::SetSortField(field));
-                                        }
-                                    }
-                                });
-                            });
-                            ui.column().gap(4).children(|ui| {
-                                ui.text(tr0("ui.016")).text_sm().muted();
-                                ui.row().gap(4).children(|ui| {
-                                    for (priority, key) in [
-                                        (SortPriority::Folders, "ui.020"),
-                                        (SortPriority::Files, "ui.019"),
-                                        (SortPriority::None, "ui.001"),
-                                    ] {
-                                        let active = sort.sort_priority == priority;
-                                        if ui
-                                            .button(tr0(key))
-                                            .small()
-                                            .aria_label(format_args!("Prioritize {}", tr0(key)))
-                                            .when(active, |button| button.primary())
-                                            .when(!active, |button| button.ghost())
-                                            .clicked()
-                                        {
-                                            actions.push(PaneAction::SetSortPriority(priority));
-                                        }
-                                    }
-                                });
-                            });
-                            ui.column().gap(4).children(|ui| {
-                                ui.text(tr0("ui.004")).text_sm().muted();
-                                ui.row().gap(4).children(|ui| {
-                                    for (field, key) in [
-                                        (GroupField::None, "ui.000"),
-                                        (GroupField::Type, "ui.025"),
-                                        (GroupField::Modified, "ui.003"),
-                                        (GroupField::Size, "ui.013"),
-                                    ] {
-                                        let active = sort.group_field == field;
-                                        if ui
-                                            .button(tr0(key))
-                                            .small()
-                                            .aria_label(format_args!("Group by {}", tr0(key)))
-                                            .when(active, |button| button.primary())
-                                            .when(!active, |button| button.ghost())
-                                            .clicked()
-                                        {
-                                            actions.push(PaneAction::SetGroupField(field));
-                                        }
-                                    }
-                                });
-                            });
-                            ui.row().gap(4).children(|ui| {
-                                for (ascending, key) in
-                                    [(true, "sort.ascending"), (false, "sort.descending")]
-                                {
-                                    let active = sort.sort_ascending == ascending;
-                                    if ui
-                                        .button(tr0(key))
-                                        .small()
-                                        .when(active, |button| button.primary())
-                                        .when(!active, |button| button.ghost())
-                                        .clicked()
-                                        && !active
-                                    {
-                                        actions.push(PaneAction::ToggleSortDirection);
-                                    }
-                                }
-                            });
-                            if pane.path != HOME_PATH
-                                && pane.path != TRASH_PATH
-                                && ui.button(tr0("directory.reset")).small().ghost().clicked()
-                            {
-                                actions.push(PaneAction::ResetDirectoryPrefs);
-                                ui.close_popover();
-                            }
-                        });
-                        let preview_active = panel_mode == Some(PanelMode::Preview);
-                        let preview_color = if preview_active {
-                            theme.accent_foreground
-                        } else {
-                            theme.foreground
-                        };
-                        // 预览按钮用右侧面板图标（圆角矩形内右侧一列带横线），不再和隐藏文件共用眼睛图标。
-                        let preview_icon =
-                            glyph_for_color(ui, "panel-right", preview_color, icon_size);
-                        if ui
-                            .button(tr0("preview-title"))
-                            .icon(preview_icon)
-                            .small()
-                            .icon_only()
-                            .tooltip(tr0("preview-title"))
-                            .when(preview_active, |button| button.primary())
-                            .when(!preview_active, |button| button.ghost())
-                            .clicked()
-                        {
-                            actions.push(PaneAction::TogglePreviewPanel);
-                        }
-                        // 隐藏文件开关放在「简介」左边：显示隐藏文件时用睁眼图标并高亮，隐藏时用斜线眼睛（eye-off）。
-                        let hidden_active = pane.show_hidden;
-                        let hidden_color = if hidden_active {
-                            theme.accent_foreground
-                        } else {
-                            theme.foreground
-                        };
-                        let hidden_icon = glyph_for_color(
-                            ui,
-                            if hidden_active { "eye" } else { "eye-off" },
-                            hidden_color,
-                            icon_size,
-                        );
-                        if ui
-                            .button(tr0("shortcut.view.toggleHidden"))
-                            .icon(hidden_icon)
-                            .small()
-                            .icon_only()
-                            .tooltip(tr0("shortcut.view.toggleHidden"))
-                            .when(hidden_active, |button| button.primary())
-                            .when(!hidden_active, |button| button.ghost())
-                            .clicked()
-                        {
-                            actions.push(PaneAction::ToggleHidden);
-                        }
-                        let info_active = panel_mode == Some(PanelMode::Info);
-                        let info_color = if info_active {
-                            theme.accent_foreground
-                        } else {
-                            theme.foreground
-                        };
-                        let info_icon = glyph_for_color(ui, "info", info_color, icon_size);
-                        if ui
-                            .button(tr0("toolbar-infoPanel"))
-                            .icon(info_icon)
-                            .small()
-                            .icon_only()
-                            .tooltip(tr0("toolbar-infoPanel"))
-                            .when(info_active, |button| button.primary())
-                            .when(!info_active, |button| button.ghost())
-                            .clicked()
-                        {
-                            actions.push(PaneAction::ToggleInfoPanel);
-                        }
-                        if pane.loading {
-                            ui.spinner();
-                        }
                     });
             });
     });

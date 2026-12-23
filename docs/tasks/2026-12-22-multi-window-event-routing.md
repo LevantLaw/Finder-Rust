@@ -1,3 +1,12 @@
+---
+title: 多窗口后台事件路由重构
+date: 2026-12-22
+status: closed
+closed: true
+closed_at: 2026-12-22
+assignee: finder-rust-28
+---
+
 # 多窗口后台事件路由重构
 
 日期：2026-12-22

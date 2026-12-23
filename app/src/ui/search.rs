@@ -39,42 +39,14 @@ impl FinderApp {
         &self.cancelled_search_ids
     }
 
-    /// 测试用访问器：当前搜索范围。
-    pub fn search_scope(&self) -> SearchScope {
-        self.search.scope
-    }
-
-    /// 测试用访问器：当前搜索状态（索引数量、根目录与扫描标志）。
-    pub fn search_status(&self) -> Option<&contracts::SearchStatus> {
-        self.search.status.as_ref()
-    }
-
     /// 测试用访问器：是否还有更多结果。
     pub fn search_has_more(&self) -> bool {
         self.search.has_more
     }
 
-    /// 测试用访问器：是否正在建立索引。
-    pub fn search_indexing(&self) -> bool {
-        self.search.indexing
-    }
-
-    /// 测试用访问器：浮层右侧预览的目标路径（活动命中）。
-    pub fn search_preview_target(&self) -> Option<&str> {
-        self.search
-            .preview_target
-            .as_ref()
-            .map(|target| target.path.as_str())
-    }
-
     /// 测试用访问器：当前搜索槽位的 op_id。
     pub fn debug_search_op_id(&self) -> u64 {
         self.ui_latest_op.get(&UiSlot::Search).copied().unwrap_or(0)
-    }
-
-    /// 测试用访问器：当前搜索配置是否已读取完成。
-    pub fn debug_search_config_loaded(&self) -> bool {
-        self.search.config_loaded
     }
 
     /// 测试用访问器：直接注入一条应用事件，用于模拟过期尾部事件等难以稳定复现的时序。
@@ -113,30 +85,20 @@ impl FinderApp {
         self.cancelled_search_ids.push(request_id);
     }
 
-    /// 打开搜索浮层并重置查询状态；`global` 决定默认范围。
-    pub(super) fn open_search(&mut self, global: bool) {
+    /// 打开搜索浮层并重置查询状态。
+    pub(super) fn open_search(&mut self) {
         if !self.search.request_id.is_empty() {
             let old = std::mem::take(&mut self.search.request_id);
             self.remember_cancelled_search(old.clone());
             self.shared.services.cancel_search(old);
         }
         self.search.open = true;
-        // 设置尚未读取，等 `SearchConfigLoaded` 回来后才能对完整的目录列表建索引。
-        self.search.config_loaded = false;
-        self.search.scope = if global {
-            SearchScope::Global
-        } else {
-            SearchScope::Current
-        };
         self.search.query.clear();
         self.search.hits.clear();
         self.search.active = 0;
         self.search.error = None;
         self.search.has_more = false;
         self.search.loading = false;
-        self.search.preview_target = None;
-        // 浮层右侧从空预览开始，不显示窗格上一次选中的文件。
-        self.reset_preview(None);
         self.search_debounce_deadline = None;
         self.search_focus_pending = true;
         self.modal_open = true;
@@ -150,7 +112,6 @@ impl FinderApp {
         }
         self.search.open = false;
         self.search.loading = false;
-        self.search.indexing = false;
         self.search_debounce_deadline = None;
         self.search_focus_pending = false;
         let op_id = self.next_op();
@@ -160,11 +121,9 @@ impl FinderApp {
             self.remember_cancelled_search(request_id.clone());
             self.shared.services.cancel_search(request_id);
         }
-        self.search.preview_target = None;
-        // 浮层关闭后右侧预览回到窗格选区，由下一帧的 `sync_side_panel` 接管。
     }
 
-    /// 读取搜索设置键并写入选项与自定义目录；同时刷新索引状态。
+    /// 读取搜索设置键并写入五个过滤选项。
     pub(super) fn spawn_search_config_load(&mut self) {
         let services = Arc::clone(&self.shared.services);
         let sink = self.window_sink();
@@ -213,26 +172,7 @@ impl FinderApp {
                         true,
                     ),
                 };
-                let raw_folders = services
-                    .get_setting("global_search_custom_folders".into())
-                    .ok()
-                    .flatten();
-                let custom_folders = crate::search_ui::clean_custom_folders(raw_folders.as_deref());
-                // 过滤掉旧默认目录后写回，避免遗留值每轮都被过滤。
-                if raw_folders.as_deref().is_some_and(|raw| {
-                    crate::logic::search_model::parse_custom_folders(raw) != custom_folders
-                }) {
-                    let _ = services.set_setting(
-                        "global_search_custom_folders".into(),
-                        custom_folders.join("\n"),
-                    );
-                }
-                let status = services.search_status().ok();
-                sink.send(AppEvent::SearchConfigLoaded {
-                    options,
-                    custom_folders,
-                    status,
-                });
+                sink.send(AppEvent::SearchConfigLoaded { options });
             });
     }
 
@@ -262,7 +202,6 @@ impl FinderApp {
             }
             let op_id = self.next_op();
             self.ui_latest_op.insert(UiSlot::Search, op_id);
-            self.search.preview_target = None;
             return;
         }
         self.spawn_search_request();
@@ -283,7 +222,6 @@ impl FinderApp {
         self.search.error = None;
         let current_path = self.window.active().path.clone();
         let request = crate::search_ui::build_request(
-            self.search.scope,
             &current_path,
             &self.search.query,
             &self.search.options,
@@ -311,53 +249,12 @@ impl FinderApp {
             });
     }
 
-    /// 对去重后的目录列表逐个后台调用 `index_directory`。
-    pub(super) fn spawn_index_directories(&mut self) {
-        let current = self.window.active().path.clone();
-        let folders = global_index_folders(&current, &self.search.custom_folders);
-        if folders.is_empty() {
-            self.search.indexing = false;
-            return;
-        }
-        let op_id = self.next_op();
-        self.ui_latest_op.insert(UiSlot::SearchIndex, op_id);
-        self.search.indexing = true;
-        let services = Arc::clone(&self.shared.services);
-        let sink = self.window_sink();
-        let _ = thread::Builder::new()
-            .name("finder-ui".into())
-            .spawn(move || {
-                let mut last = None;
-                for folder in folders {
-                    match services.index_directory(folder) {
-                        Ok(status) => last = Some(Ok(status)),
-                        Err(error) => {
-                            last = Some(Err(error));
-                            break;
-                        }
-                    }
-                }
-                let result = last.unwrap_or_else(|| services.search_status());
-                sink.send(AppEvent::IndexUpdated { op_id, result });
-            });
-    }
-
     /// 处理浮层渲染记录的动作。
     pub(super) fn handle_search_action(&mut self, ui: &mut Ui<'_>, action: SearchAction) {
         match action {
             SearchAction::QueryChanged => {
                 self.search_debounce_deadline = Some(ui.elapsed() + SEARCH_DEBOUNCE);
                 ui.request_repaint_after(SEARCH_DEBOUNCE);
-            }
-            SearchAction::ScopeChanged => {
-                // 设置还没读完时切换范围不建索引，等 `SearchConfigLoaded` 带着完整目录一次触发。
-                if self.search.scope == SearchScope::Global && self.search.config_loaded {
-                    self.spawn_index_directories();
-                }
-                if !is_blank_query(&self.search.query) {
-                    self.search_debounce_deadline = Some(ui.elapsed() + Duration::ZERO);
-                    ui.request_repaint();
-                }
             }
             SearchAction::OptionsChanged => {
                 let services = Arc::clone(&self.shared.services);
@@ -386,43 +283,18 @@ impl FinderApp {
             }
             SearchAction::MoveActive(delta) => {
                 self.search.active = move_active(self.search.active, self.search.hits.len(), delta);
-                self.sync_search_preview();
             }
             SearchAction::SetActive(index) => {
                 self.search.active =
                     crate::logic::search_model::clamp_active(index, self.search.hits.len());
-                self.sync_search_preview();
             }
             SearchAction::Activate => {
                 self.activate_search_hit();
-            }
-            SearchAction::Index => {
-                if !self.search.indexing {
-                    self.spawn_index_directories();
-                }
             }
             SearchAction::Close => {
                 self.close_search();
             }
         }
-    }
-
-    /// 活动项变化时更新浮层右侧的预览目标；目标真的变化时重置预览状态并发起新的预览请求。
-    /// 浮层右侧直接复用 `render_preview_panel`，它读的是 `self.preview`，所以这里同步写入。
-    pub(super) fn sync_search_preview(&mut self) {
-        let target = self
-            .search
-            .hits
-            .get(self.search.active)
-            .map(|hit| PreviewTarget {
-                path: hit.path.clone(),
-                name: hit.name.clone(),
-            });
-        self.search.preview_target = target.clone();
-        if self.preview.target == target {
-            return;
-        }
-        self.reset_preview(target);
     }
 
     /// 换预览目标：清掉旧瓦片与缩放状态，有目标就发起请求，没有就作废旧结果槽位。
@@ -467,17 +339,6 @@ impl FinderApp {
 }
 
 impl FinderApp {
-    pub(super) fn persist_search_folders(&mut self, folders: &[String]) {
-        if let Some(SettingsPageData::Search(d)) = self.settings.data.as_mut() {
-            d.custom_folders = folders.to_vec();
-            d.folder_draft.clear();
-        }
-        self.search.custom_folders = folders.to_vec();
-        self.write_setting("global_search_custom_folders", &folders.join("\n"));
-    }
-}
-
-impl FinderApp {
     pub(super) fn render_search_overlay(&mut self, ui: &mut Ui<'_>) {
         if !self.search.open {
             if self.search_dialog_open {
@@ -492,16 +353,10 @@ impl FinderApp {
             ui.open_dialog(SEARCH_DIALOG_KEY);
             self.search_dialog_open = true;
         }
-        // 搜索状态临时移出 `self`，好让右侧预览列借用 `self` 调 `render_preview_panel`。
         let mut search = std::mem::take(&mut self.search);
         let mut focus_pending = self.search_focus_pending;
-        let actions = crate::search_ui::render(
-            ui,
-            SEARCH_DIALOG_KEY,
-            &mut search,
-            &mut focus_pending,
-            &mut |ui| self.render_preview_panel(ui),
-        );
+        let actions =
+            crate::search_ui::render(ui, SEARCH_DIALOG_KEY, &mut search, &mut focus_pending);
         self.search_focus_pending = focus_pending;
         self.search = search;
         for action in actions {

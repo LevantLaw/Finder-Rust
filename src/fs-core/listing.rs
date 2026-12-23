@@ -43,6 +43,13 @@ impl FsCore {
 }
 
 impl DirectoryListing for FsCore {
+    fn entry_for_path(&self, path: &str) -> Option<FileEntry> {
+        let path = Path::new(path);
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        fs::symlink_metadata(path).ok()?;
+        Some(read_entry(self.classifier.as_ref(), name, path))
+    }
+
     fn list_dir(&self, request: &ListDirRequest) -> Result<ListDirResponse, AppError> {
         let path = Path::new(&request.path);
         let is_trash = trash::is_trash_path(&request.path);
@@ -100,14 +107,14 @@ impl DirectoryListing for FsCore {
         let end = (offset + limit).min(names.len());
         let total = names.len();
         let mut entries = Vec::with_capacity(end - offset);
-        for (index, (name, item_path, _is_dir)) in names[offset..end].iter().enumerate() {
+        for (index, item) in names[offset..end].iter().enumerate() {
             if index % 64 == 0 {
                 check_cancelled(self.cancellation.as_ref(), request_id)?;
             }
             entries.push(read_entry(
                 self.classifier.as_ref(),
-                name.clone(),
-                item_path,
+                item.name.clone(),
+                &item.path,
             ));
         }
 
@@ -190,7 +197,12 @@ impl DirectoryListing for FsCore {
                 continue;
             }
             let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            pending_names.push((name, item.path(), is_dir));
+            pending_names.push(NameEntry {
+                lower: name.to_lowercase(),
+                name,
+                path: item.path(),
+                is_dir,
+            });
 
             if pending_names.len() >= batch_size {
                 check_cancelled(self.cancellation.as_ref(), request_id)?;
@@ -299,11 +311,11 @@ fn read_entries(
     let mut names: Vec<NameEntry> = names.collect();
     names.sort_by(compare_names);
     let mut entries = Vec::with_capacity(names.len());
-    for (index, (name, item_path, _is_dir)) in names.into_iter().enumerate() {
+    for (index, item) in names.into_iter().enumerate() {
         if index % 64 == 0 {
             check_cancelled(cancellation, request_id)?;
         }
-        entries.push(read_entry(classifier, name, &item_path));
+        entries.push(read_entry(classifier, item.name, &item.path));
     }
     Ok(entries)
 }
@@ -320,7 +332,14 @@ fn check_cancelled(
     Ok(())
 }
 
-type NameEntry = (String, PathBuf, bool);
+/// 目录条目：排序键（小写名）在收集时算好，避免每次比较都重新分配字符串。
+#[derive(Clone)]
+struct NameEntry {
+    name: String,
+    lower: String,
+    path: PathBuf,
+    is_dir: bool,
+}
 
 fn map_fs_error(path: &Path, err: std::io::Error) -> AppError {
     if err.kind() == std::io::ErrorKind::PermissionDenied {
@@ -355,7 +374,12 @@ fn collect_names(
         }
         // file_type 直接来自 readdir 的 d_type，不额外 stat；符号链接按非目录排序。
         let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        names.push((name, item.path(), is_dir));
+        names.push(NameEntry {
+            lower: name.to_lowercase(),
+            name,
+            path: item.path(),
+            is_dir,
+        });
     }
     Ok(names)
 }
@@ -385,17 +409,73 @@ fn collect_trash_names(
         let is_dir = fs::metadata(&path)
             .map(|meta| meta.is_dir())
             .unwrap_or(false);
-        names.push((name, path, is_dir));
+        names.push(NameEntry {
+            lower: name.to_lowercase(),
+            name,
+            path,
+            is_dir,
+        });
     }
     Ok(names)
 }
 
+/// 访达替身（alias 文件）的文件头魔数。
+const ALIAS_MAGIC: &[u8; 4] = b"book";
+/// 替身/软链图标左下角叠加的徽标名。
+const ALIAS_BADGE: &str = "alias";
+
+/// 访达替身一般只有 1–2KB；大文件和不足 4 字节的空文件不读文件头，避免给每次目录列举的普通文件多一次 open。
+fn is_alias_file(path: &Path, size: u64) -> bool {
+    use std::io::Read;
+    if !(4..=8 * 1024).contains(&size) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 4];
+    file.read_exact(&mut head).is_ok() && &head == ALIAS_MAGIC
+}
+
+/// 解析访达替身指向的目标路径与类型；解析失败（目标被删等）时退回 None。
+#[cfg(target_os = "macos")]
+fn alias_target(path: &Path) -> Option<(PathBuf, EntryKind)> {
+    use objc2_foundation::{NSString, NSURLBookmarkResolutionOptions, NSURL};
+
+    let path_text = path.to_str()?;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path_text));
+    let resolved = NSURL::URLByResolvingAliasFileAtURL_options_error(
+        &url,
+        NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting,
+    )
+    .ok()?;
+    let target_path = resolved.path()?;
+    let target = PathBuf::from(target_path.to_string());
+    let kind = fs::metadata(&target)
+        .map(|meta| {
+            if meta.is_dir() {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            }
+        })
+        .unwrap_or(EntryKind::File);
+    Some((target, kind))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn alias_target(_path: &Path) -> Option<(PathBuf, EntryKind)> {
+    None
+}
+
 /// 云盘根目录下的「我的云端硬盘」等目录常以符号链接呈现；指向目录的链接按目录处理，
 /// 双击时在窗格内导航，而不是交给 `/usr/bin/open` 去启动访达。
+/// 指向目录的软链与替身在图标上用 `Composite { base, badge: "alias" }` 标出是链接。
 fn read_entry(classifier: &dyn IconClassifier, name: String, path: &Path) -> FileEntry {
     let meta = fs::symlink_metadata(path).ok();
+    let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
     let kind = match meta.as_ref() {
-        Some(m) if m.file_type().is_symlink() => {
+        Some(_) if is_symlink => {
             if fs::metadata(path)
                 .map(|target| target.is_dir())
                 .unwrap_or(false)
@@ -409,22 +489,44 @@ fn read_entry(classifier: &dyn IconClassifier, name: String, path: &Path) -> Fil
         Some(m) if m.is_file() => EntryKind::File,
         _ => EntryKind::Other,
     };
-    // 符号链接按指向目标的类型选图标；目标不可读时退回链接本身。
-    let icon_kind = if kind == EntryKind::Symlink {
-        match fs::metadata(path) {
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let is_alias = kind == EntryKind::File && !is_symlink && is_alias_file(path, size);
+    // 符号链接与替身按指向目标的路径与类型选图标；目标不可读时退回链接本身。
+    let mut icon_kind = kind;
+    let mut icon_path: PathBuf = path.to_path_buf();
+    if is_symlink {
+        icon_kind = match fs::metadata(path) {
             Ok(target) if target.is_dir() => EntryKind::Directory,
             Ok(_) => EntryKind::File,
-            Err(_) => kind,
+            Err(_) => EntryKind::Symlink,
+        };
+        if let Ok(target) = fs::canonicalize(path) {
+            icon_path = target;
         }
-    } else {
-        kind
-    };
+    } else if is_alias {
+        if let Some((target, target_kind)) = alias_target(path) {
+            icon_kind = target_kind;
+            icon_path = target;
+        }
+    }
+    let is_link_icon = is_symlink || is_alias;
 
     let path_text = path.to_string_lossy().into_owned();
+    let icon_text = icon_path.to_string_lossy();
+    let mut icon = classifier.classify(&icon_text, icon_kind);
+    if is_link_icon {
+        // 只给「指向常规文件/目录」的链接叠角标；应用图标本身已表明类型，保持原样。
+        if !matches!(icon, contracts::IconDescriptor::AppIcon { .. }) {
+            icon = contracts::IconDescriptor::Composite {
+                base: Box::new(icon),
+                badge: ALIAS_BADGE.to_owned(),
+            };
+        }
+    }
     FileEntry {
         is_hidden: name.starts_with('.'),
-        icon: classifier.classify(&path_text, icon_kind),
-        size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        icon,
+        size,
         modified_ms: meta
             .as_ref()
             .and_then(|m| m.modified().ok())
@@ -448,7 +550,8 @@ fn to_ms(time: SystemTime) -> Option<i64> {
 
 /// 目录在前，其余按名称不区分大小写排序；同名时再按原字符串比较，保证顺序稳定。
 fn compare_names(a: &NameEntry, b: &NameEntry) -> Ordering {
-    b.2.cmp(&a.2)
-        .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-        .then_with(|| a.0.cmp(&b.0))
+    b.is_dir
+        .cmp(&a.is_dir)
+        .then_with(|| a.lower.cmp(&b.lower))
+        .then_with(|| a.name.cmp(&b.name))
 }

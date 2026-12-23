@@ -3,14 +3,14 @@
 use super::*;
 use crate::logic::drop::DropAction;
 use crate::logic::home_scripts::HomeScriptCommand;
-use crate::logic::panes::PaneLayout;
+use crate::logic::panes::{PaneLayout, PaneSizes};
 use crate::logic::path::{History, EMPTY_HISTORY};
 use crate::logic::selection::selection_range;
 use crate::logic::session::ViewMode;
 use crate::logic::sort::{
-    entries_comparer, filter_entries, group_entries, sort_entries, toggle_dot_visibility,
-    EntryKind as LogicKind, FileEntry as LogicFileEntry, GroupField, HideSettings, SortSettings,
-    DEFAULT_HIDE, DEFAULT_SORT,
+    entries_comparer, filter_entries, group_entries, group_label_key, sort_entries,
+    toggle_dot_visibility, EntryKind as LogicKind, FileEntry as LogicFileEntry, GroupField,
+    HideSettings, SortSettings, DEFAULT_HIDE, DEFAULT_SORT,
 };
 use crate::logic::view_scale::DEFAULT_VIEW_SCALE_INDEX;
 use contracts::{FileEntry, IconDescriptor};
@@ -166,6 +166,8 @@ pub enum PaneAction {
         index: Option<usize>,
         mode: SelectMode,
     },
+    /// 框选或点空白后选择已由视图直接改好，只需记录一次会话写回。
+    SelectionChanged,
     Open {
         path: String,
         is_dir: bool,
@@ -191,6 +193,8 @@ pub enum PaneAction {
     OpenOmnibox,
     CloseOmnibox,
     SubmitOmnibox(String),
+    /// 打开当前目录搜索浮层（地址栏放大镜、Command+F）。
+    OpenSearch,
     ContextMenu {
         path: Option<String>,
         is_dir: bool,
@@ -213,12 +217,18 @@ pub enum PaneAction {
     OpenInTerminal {
         path: String,
     },
-    CopyFilePromises {
+    CreateShortcut {
         paths: Vec<String>,
     },
     OpenWith {
         paths: Vec<String>,
         bundle_id: String,
+    },
+    /// 按住 Option 选的打开方式：打开这次选中项，同时把该应用设为 `extension` 的默认应用。
+    OpenWithAlways {
+        paths: Vec<String>,
+        bundle_id: String,
+        extension: String,
     },
     OpenWithOther {
         paths: Vec<String>,
@@ -329,6 +339,16 @@ pub struct PaneState {
     pub(crate) grid_cols: usize,
     pub(crate) tree_rows: Vec<TreeRow>,
     pub(crate) tree_flat_to_row: Vec<Option<usize>>,
+    /// 英文快速检索（type-to-search）的累积状态。
+    pub type_search: crate::logic::type_search::TypeSearch,
+    /// 从空白处拖出的框选：起点（窗口坐标）；None 表示没有在框选。当前指针位置在绘制时读取。
+    pub marquee: Option<(f32, f32)>,
+    /// 框选是否已超过拖动阈值（区分「点空白」与「拖框选」）。
+    pub marquee_moved: bool,
+    /// 这次按下是否按着 Shift/Command（框选/点空白都保留原有选择）。
+    pub marquee_additive: bool,
+    /// 框选开始时的既有选择，按住 Shift/Command 拖动时与命中项取并集。
+    pub marquee_base: BTreeSet<String>,
 }
 
 impl PaneState {
@@ -385,6 +405,11 @@ impl PaneState {
             grid_cols: 0,
             tree_rows: Vec::new(),
             tree_flat_to_row: Vec::new(),
+            type_search: crate::logic::type_search::TypeSearch::default(),
+            marquee: None,
+            marquee_moved: false,
+            marquee_additive: false,
+            marquee_base: BTreeSet::new(),
         }
     }
 
@@ -517,7 +542,9 @@ impl PaneState {
             return;
         }
         self.dirty = false;
-        let groups = group_entries(&self.logic_entries, self.sort, now_ms);
+        let groups = group_entries(&self.logic_entries, self.sort, now_ms, |key| {
+            crate::i18n::tr0(&group_label_key(key))
+        });
         let index_by_path: HashMap<&str, usize> = self
             .entries
             .iter()
@@ -899,6 +926,8 @@ pub struct WindowState {
     pub context_target: Option<ContextTarget>,
     /// 工作区页面开关：`None` 为正常浏览，`Some` 时窗格区域整页显示投送/网络/工具页。
     pub workspace: Option<crate::workspace::WorkspacePage>,
+    /// 窗格网格里用户拖出来的列宽与列内行高（像素）。
+    pub pane_sizes: PaneSizes,
 }
 
 /// 单个窗口的上下文：窗格状态与窗口级界面字段。
@@ -964,6 +993,7 @@ impl WindowState {
             popup_open: false,
             context_target: None,
             workspace: None,
+            pane_sizes: PaneSizes::default(),
         }
     }
 

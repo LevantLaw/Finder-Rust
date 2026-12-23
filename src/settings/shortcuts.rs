@@ -25,13 +25,6 @@ const DEFINITIONS: &[Definition] = &[
         editable: true,
     },
     Definition {
-        id: "search.global",
-        label: "全局搜索",
-        group: "搜索",
-        default: "cmd+k",
-        editable: true,
-    },
-    Definition {
         id: "nav.path",
         label: "编辑路径",
         group: "导航",
@@ -148,6 +141,13 @@ const DEFINITIONS: &[Definition] = &[
         label: "移到废纸篓",
         group: "文件操作",
         default: "cmd+backspace",
+        editable: true,
+    },
+    Definition {
+        id: "file.deletePermanent",
+        label: "永久删除",
+        group: "文件操作",
+        default: "cmd+shift+backspace",
         editable: true,
     },
     Definition {
@@ -285,10 +285,9 @@ const DEFINITIONS: &[Definition] = &[
     },
 ];
 
-/// 导航与文件命令附带的别名：Ctrl 变体，以及前进的 ⌘→、全局搜索的 ⇧⌘F、放大的 ⇧⌘=。
+/// 导航与文件命令附带的别名：Ctrl 变体，以及前进的 ⌘→、放大的 ⇧⌘=。
 fn default_aliases(id: &str) -> &'static [&'static str] {
     match id {
-        "search.global" => &["cmd+shift+f"],
         "nav.home" => &["ctrl+shift+h"],
         "nav.up" => &["ctrl+arrowup"],
         "nav.back" => &["ctrl+["],

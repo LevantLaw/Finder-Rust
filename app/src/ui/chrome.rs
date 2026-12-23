@@ -1,5 +1,22 @@
 use super::*;
 
+/// 返回当前路径所在的最具体位置项（侧栏项的值）；根目录只做精确匹配。
+fn location_highlight<'a>(path: &str, locations: &'a [(String, String)]) -> Option<&'a str> {
+    locations
+        .iter()
+        .filter(|(root, _)| {
+            let root = root.trim_end_matches('/');
+            !root.is_empty()
+                && root != "/"
+                && (path == root
+                    || path
+                        .strip_prefix(root)
+                        .is_some_and(|rest| rest.starts_with('/')))
+        })
+        .max_by_key(|(root, _)| root.trim_end_matches('/').len())
+        .map(|(_, value)| value.as_str())
+}
+
 impl FinderApp {
     // ---------- 键盘命令 ----------
 
@@ -57,6 +74,7 @@ impl FinderApp {
         ui.set_action_enabled(Command::CloseWindow, true);
         ui.set_action_enabled(Command::ToggleFullscreen, true);
         ui.set_action_enabled(Command::Delete, has_selection);
+        ui.set_action_enabled(Command::DeletePermanent, has_selection);
         ui.set_action_enabled(Command::Rename, single_selection);
         ui.set_action_enabled(Command::BatchRename, has_selection);
         ui.set_action_enabled(Command::Undo, true);
@@ -161,11 +179,7 @@ impl FinderApp {
         }
         if ui.action(Command::Open) {
             if let Some((path, is_dir)) = self.primary_selection(pool) {
-                if is_dir {
-                    self.navigate(pool, path);
-                } else {
-                    self.spawn_quicklook(path);
-                }
+                self.open_entry(pool, path, is_dir);
             }
         }
         if ui.action(Command::NewFile) {
@@ -202,6 +216,7 @@ impl FinderApp {
                 .collect::<Vec<_>>()
                 .join("\n");
             self.pending_copy_text = Some(text);
+            self.push_copy_path_toast();
         }
         if ui.action(Command::NewWindow) {
             self.open_new_window(ui);
@@ -218,6 +233,9 @@ impl FinderApp {
         }
         if ui.action(Command::Delete) {
             self.apply_file_action(pool, FileAction::Delete);
+        }
+        if ui.action(Command::DeletePermanent) {
+            self.apply_file_action(pool, FileAction::DeletePermanent);
         }
         if ui.action(Command::Rename) {
             self.apply_file_action(pool, FileAction::Rename(None));
@@ -243,21 +261,32 @@ impl FinderApp {
             self.open_settings(ui);
         }
         if ui.action(Command::Search) {
-            self.open_search(false);
-        }
-        if ui.action(Command::GlobalSearch) {
-            self.open_search(true);
+            self.open_search();
         }
     }
 
     pub(super) fn handle_keys(&mut self, ui: &mut Ui<'_>) {
         if self.modal_open
             || self.window.popup_open
+            || self.window.workspace.is_some()
+            || ui.text_input_focused()
             || ui.input().command
             || self.window.panes.iter().any(|pane| pane.omnibox.is_some())
         {
             return;
         }
+        // ESC 清空当前窗格的选择（不关闭其他东西——对话框/设置打开时上面的闸门已挡住）。
+        if take_plain_key(ui, Key::Escape) {
+            let pool = self.window.active_pool;
+            let pane = &mut self.window.panes[pool];
+            if !pane.selected_paths.is_empty() {
+                pane.selected_paths.clear();
+                self.schedule_session_save();
+            }
+            return;
+        }
+        // 英文快速检索：累积字母、忽略前导点按前缀匹配，命中则选中并滚动到该行。
+        self.apply_type_search(ui);
         let down = take_plain_key(ui, Key::Down);
         let up = take_plain_key(ui, Key::Up);
         let left = take_plain_key(ui, Key::Left);
@@ -345,24 +374,69 @@ impl FinderApp {
         }
     }
 
+    /// 英文快速检索：把本帧敲入的英文字母累积进活动窗格的查询，按前缀匹配并选中、滚动。
+    fn apply_type_search(&mut self, ui: &mut Ui<'_>) {
+        let typed: String = ui
+            .input()
+            .text
+            .chars()
+            .filter(|ch| ch.is_ascii_alphabetic())
+            .collect();
+        let pool = self.window.active_pool;
+        let now = ui.elapsed();
+        let pane = &mut self.window.panes[pool];
+        if typed.is_empty() {
+            pane.type_search.expire(now);
+            return;
+        }
+        let query = pane.type_search.push(&typed, now).to_owned();
+        if query.is_empty() {
+            return;
+        }
+        let start = pane
+            .focus_flat()
+            .or_else(|| pane.anchor_flat())
+            .map_or(0, |index| index + 1);
+        let names: Vec<String> = (0..pane.flat_indices.len())
+            .map(|flat| {
+                pane.flat_entry(flat)
+                    .map(|entry| entry.logic.name.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
+        if let Some(flat) = crate::logic::type_search::find_match(&names, &query, start) {
+            if let Some(path) = pane.flat_path(flat).map(str::to_owned) {
+                pane.apply_select(&path, Some(flat), SelectMode::Replace);
+                pane.pending_scroll = Some(flat);
+                self.schedule_session_save();
+            }
+        }
+    }
+
     // ---------- 界面 ----------
 
     pub(super) fn top_bar(&mut self, ui: &mut Ui<'_>) {
         let insets = ui.title_bar_insets();
         let theme = ui.theme();
-        let height = insets.height.max(44.0);
+        let height = insets.height.max(50.0);
         let left = if insets.left > 0.0 {
-            insets.left
+            insets.left + 8.0
         } else {
             104.0
         };
-        let right = if insets.right > 0.0 {
-            insets.right
-        } else {
-            8.0
-        };
+        let right = insets.right.max(16.0);
+        let pool = self.window.active_pool;
+        let pane = &self.window.panes[pool];
+        let pane_path = pane.path.clone();
+        let pane_view_mode = pane.view_mode;
+        let pane_sort = pane.sort;
+        let pane_show_hidden = pane.show_hidden;
+        let pane_loading = pane.loading;
+        let panel_mode = self.side_panel.visible.then_some(self.side_panel.mode);
         let mut chosen_layout: Option<PaneLayout> = None;
         let mut requests: Vec<(String, TaskActionKind)> = Vec::new();
+        let mut actions: Vec<PaneAction> = Vec::new();
+        let mut popup = false;
         let (_, top_bar_response) = ui
             .row()
             .w_fill()
@@ -374,72 +448,300 @@ impl FinderApp {
             .bg(theme.background)
             .drag_window()
             .children_with_response(|ui| {
-                ui.spacer();
-                // 任务入口：与原版标题栏一致放在右侧，活动任务数用徽标显示。
-                let task_icon = glyph_for(ui, "list", theme.font_size + 3.0);
-                let active_tasks = self
-                    .task_snapshots
-                    .iter()
-                    .filter(|task| is_active_status(task.status))
-                    .count();
-                let task_button = ui
-                    .button(tr0("tasks.literal.000"))
-                    .icon(task_icon)
-                    .ghost()
-                    .icon_only()
-                    .tooltip(tr0("tasks.literal.000"))
-                    .response();
-                if task_button.clicked() {
-                    self.task_panel_open = !self.task_panel_open;
-                    if self.task_panel_open {
-                        self.next_poll_at = Some(Duration::ZERO);
-                    }
-                }
-                if active_tasks > 0 {
-                    ui.badge(active_tasks).primary();
-                }
-                if self.task_panel_open {
-                    self.task_panel(ui, &task_button, &mut requests);
-                }
-                let layout_icon = glyph_for(ui, "grid", theme.font_size + 3.0);
-                let layout_button = ui
-                    .button(tr0("ui.071"))
-                    .icon(layout_icon)
-                    .ghost()
-                    .icon_only()
-                    .tooltip(tr0("ui.071"))
-                    .response();
-                ui.popover(&layout_button).w(320).children(|ui| {
-                    self.window.popup_open = true;
-                    // 对照原版 `PaneLayoutGrid`：一行四个图标，标签在图标下方。
-                    ui.text(tr0("ui.071")).text_sm().font_semibold();
-                    ui.grid_cols(4).w_fill().gap(2).children(|ui| {
-                        for layout in PaneLayout::ALL {
-                            let active = self.window.layout == layout;
-                            let label = tr0(layout.label_key());
-                            let color = if active {
-                                theme.accent
-                            } else {
-                                theme.muted_foreground
-                            };
-                            let icon = glyph_for_color(ui, layout.icon_name(), color, 34.0);
-                            if ui
-                                .add(LayoutChoice {
-                                    icon,
-                                    label: label.clone(),
-                                    selected: active,
-                                })
-                                .aria_role(cpui::accesskit::Role::Button)
-                                .aria_label(label)
-                                .clicked()
-                            {
-                                chosen_layout = Some(layout);
-                                ui.close_popover();
+                // 右侧按钮组放进横向滚动区：窗口很窄时不换行、不溢出窗口，
+                // 按钮仍然可点（可横向滚动）。空余空间仍归拖动窗口。
+                ui.scroll()
+                    .w_fill()
+                    .h_fill()
+                    .flex_row()
+                    .scrollbar(cpui::Scrollbar::Never)
+                    .items_center()
+                    .justify_end()
+                    .gap(if self.window.order.len() > 1 { 4 } else { 6 })
+                    .children(|ui| {
+                        // 顶栏按钮比原来的窗格第二行稍大一号（默认 Medium：高 32、图标槽 15）。
+                        let icon_size = theme.font_size + 2.0;
+                        if pane_path == TRASH_PATH {
+                            let trash_icon = glyph_for(ui, "trash", icon_size);
+                            if ui.button(tr0("ui.362")).icon(trash_icon).danger().clicked() {
+                                actions.push(PaneAction::FileAction(FileAction::EmptyTrash));
                             }
                         }
+                        // 视图切换：与原版一致用分段控件，顺序为网格、列表、树形、分栏、画廊。
+                        let view_items: Vec<(ViewMode, &str, cpui::IconSource)> = [
+                            (ViewMode::Grid, "toolbar.gridView", "grid"),
+                            (ViewMode::List, "toolbar.listView", "list"),
+                            (ViewMode::Tree, "toolbar.treeView", "tree"),
+                            (ViewMode::Columns, "toolbar.columnsView", "columns"),
+                            (ViewMode::Gallery, "toolbar.galleryView", "gallery"),
+                        ]
+                        .into_iter()
+                        .map(|(mode, key, icon_name)| {
+                            (mode, key, glyph_for(ui, icon_name, icon_size))
+                        })
+                        .collect();
+                        let mut view_mode = pane_view_mode;
+                        let changed = ui
+                            .segmented(&mut view_mode)
+                            .aria_label(tr0("toolbar.more.view"))
+                            .children(|group| {
+                                for (mode, key, icon) in view_items {
+                                    group
+                                        .item(mode, tr0(key))
+                                        .icon(icon)
+                                        .icon_only()
+                                        .tooltip(tr0(key));
+                                }
+                            });
+                        if changed && view_mode != pane_view_mode {
+                            actions.push(PaneAction::SetViewMode(view_mode));
+                        }
+                        let sort_icon = glyph_for(ui, "sort-updown", icon_size);
+                        let sort_button = ui
+                            .button(tr0("ui.017"))
+                            .icon(sort_icon)
+                            .ghost()
+                            .icon_only()
+                            .tooltip(tr0("ui.017"))
+                            .response();
+                        ui.popover(&sort_button)
+                            .w(300)
+                            .align(Align::End)
+                            .children(|ui| {
+                                popup = true;
+                                let sort = pane_sort;
+                                ui.column().gap(4).children(|ui| {
+                                    ui.text(tr0("ui.018")).text_sm().muted();
+                                    ui.row().gap(4).children(|ui| {
+                                        for (field, key) in [
+                                            (SortField::Name, "ui.010"),
+                                            (SortField::Modified, "ui.003"),
+                                            (SortField::Size, "ui.013"),
+                                            (SortField::Type, "ui.025"),
+                                        ] {
+                                            let active = sort.sort_field == field;
+                                            if ui
+                                                .button(tr0(key))
+                                                .small()
+                                                .aria_label(format_args!("Sort by {}", tr0(key)))
+                                                .when(active, |button| button.primary())
+                                                .when(!active, |button| button.ghost())
+                                                .clicked()
+                                            {
+                                                actions.push(PaneAction::SetSortField(field));
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.column().gap(4).children(|ui| {
+                                    ui.text(tr0("ui.016")).text_sm().muted();
+                                    ui.row().gap(4).children(|ui| {
+                                        for (priority, key) in [
+                                            (SortPriority::Folders, "ui.020"),
+                                            (SortPriority::Files, "ui.019"),
+                                            (SortPriority::None, "ui.001"),
+                                        ] {
+                                            let active = sort.sort_priority == priority;
+                                            if ui
+                                                .button(tr0(key))
+                                                .small()
+                                                .aria_label(format_args!("Prioritize {}", tr0(key)))
+                                                .when(active, |button| button.primary())
+                                                .when(!active, |button| button.ghost())
+                                                .clicked()
+                                            {
+                                                actions.push(PaneAction::SetSortPriority(priority));
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.column().gap(4).children(|ui| {
+                                    ui.text(tr0("ui.004")).text_sm().muted();
+                                    ui.row().gap(4).children(|ui| {
+                                        for (field, key) in [
+                                            (GroupField::None, "ui.000"),
+                                            (GroupField::Type, "ui.025"),
+                                            (GroupField::Modified, "ui.003"),
+                                            (GroupField::Size, "ui.013"),
+                                        ] {
+                                            let active = sort.group_field == field;
+                                            if ui
+                                                .button(tr0(key))
+                                                .small()
+                                                .aria_label(format_args!("Group by {}", tr0(key)))
+                                                .when(active, |button| button.primary())
+                                                .when(!active, |button| button.ghost())
+                                                .clicked()
+                                            {
+                                                actions.push(PaneAction::SetGroupField(field));
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.row().gap(4).children(|ui| {
+                                    for (ascending, key) in
+                                        [(true, "sort.ascending"), (false, "sort.descending")]
+                                    {
+                                        let active = sort.sort_ascending == ascending;
+                                        if ui
+                                            .button(tr0(key))
+                                            .small()
+                                            .when(active, |button| button.primary())
+                                            .when(!active, |button| button.ghost())
+                                            .clicked()
+                                            && !active
+                                        {
+                                            actions.push(PaneAction::ToggleSortDirection);
+                                        }
+                                    }
+                                });
+                                if pane_path != HOME_PATH
+                                    && pane_path != TRASH_PATH
+                                    && !is_tag_path(&pane_path)
+                                    && ui.button(tr0("directory.reset")).small().ghost().clicked()
+                                {
+                                    actions.push(PaneAction::ResetDirectoryPrefs);
+                                    ui.close_popover();
+                                }
+                            });
+                        let preview_active = panel_mode == Some(PanelMode::Preview);
+                        let preview_color = if preview_active {
+                            theme.accent_foreground
+                        } else {
+                            theme.foreground
+                        };
+                        // 预览按钮用右侧面板图标（圆角矩形内右侧一列带横线），不再和隐藏文件共用眼睛图标。
+                        let preview_icon =
+                            glyph_for_color(ui, "panel-right", preview_color, icon_size);
+                        if ui
+                            .button(tr0("preview-title"))
+                            .icon(preview_icon)
+                            .icon_only()
+                            .tooltip(tr0("preview-title"))
+                            .when(preview_active, |button| button.primary())
+                            .when(!preview_active, |button| button.ghost())
+                            .clicked()
+                        {
+                            actions.push(PaneAction::TogglePreviewPanel);
+                        }
+                        // 隐藏文件开关放在「简介」左边：显示隐藏文件时用睁眼图标并高亮，隐藏时用斜线眼睛（eye-off）。
+                        let hidden_active = pane_show_hidden;
+                        let hidden_color = if hidden_active {
+                            theme.accent_foreground
+                        } else {
+                            theme.foreground
+                        };
+                        let hidden_icon = glyph_for_color(
+                            ui,
+                            if hidden_active { "eye" } else { "eye-off" },
+                            hidden_color,
+                            icon_size,
+                        );
+                        if ui
+                            .button(tr0("shortcut.view.toggleHidden"))
+                            .icon(hidden_icon)
+                            .icon_only()
+                            .tooltip(tr0("shortcut.view.toggleHidden"))
+                            .when(hidden_active, |button| button.primary())
+                            .when(!hidden_active, |button| button.ghost())
+                            .clicked()
+                        {
+                            actions.push(PaneAction::ToggleHidden);
+                        }
+                        let info_active = panel_mode == Some(PanelMode::Info);
+                        let info_color = if info_active {
+                            theme.accent_foreground
+                        } else {
+                            theme.foreground
+                        };
+                        let info_icon = glyph_for_color(ui, "info", info_color, icon_size);
+                        if ui
+                            .button(tr0("toolbar-infoPanel"))
+                            .icon(info_icon)
+                            .icon_only()
+                            .tooltip(tr0("toolbar-infoPanel"))
+                            .when(info_active, |button| button.primary())
+                            .when(!info_active, |button| button.ghost())
+                            .clicked()
+                        {
+                            actions.push(PaneAction::ToggleInfoPanel);
+                        }
+                        if pane_loading {
+                            ui.spinner();
+                        }
+                        // 任务入口：与原版标题栏一致放在右侧，活动任务数用徽标显示。
+                        let task_icon = glyph_for(ui, "list", icon_size);
+                        let active_tasks = self
+                            .task_snapshots
+                            .iter()
+                            .filter(|task| is_active_status(task.status))
+                            .count();
+                        let task_button = ui
+                            .button(tr0("tasks.literal.000"))
+                            .icon(task_icon)
+                            .ghost()
+                            .icon_only()
+                            .tooltip(tr0("tasks.literal.000"))
+                            .response();
+                        if task_button.clicked() {
+                            self.task_panel_open = !self.task_panel_open;
+                            if self.task_panel_open {
+                                self.next_poll_at = Some(Duration::ZERO);
+                            }
+                        }
+                        if active_tasks > 0 {
+                            ui.badge(active_tasks).primary();
+                        }
+                        if self.task_panel_open {
+                            self.task_panel(ui, &task_button, &mut requests);
+                        }
+                        let layout_icon = glyph_for(ui, self.window.layout.icon_name(), icon_size);
+                        let layout_button = ui
+                            .button(tr0("ui.071"))
+                            .icon(layout_icon)
+                            .ghost()
+                            .icon_only()
+                            .tooltip(tr0("ui.071"))
+                            .response();
+                        ui.popover(&layout_button)
+                            .w(320)
+                            .align(Align::End)
+                            .children(|ui| {
+                                popup = true;
+                                // 对照原版 `PaneLayoutGrid`：一行四个图标，标签在图标下方。
+                                ui.text(tr0("ui.071")).text_sm().font_semibold();
+                                ui.grid_cols(4).w_fill().gap(2).children(|ui| {
+                                    for layout in PaneLayout::ALL {
+                                        let active = self.window.layout == layout;
+                                        let label = tr0(layout.label_key());
+                                        let color = if active {
+                                            theme.accent
+                                        } else {
+                                            theme.muted_foreground
+                                        };
+                                        let icon =
+                                            glyph_for_color(ui, layout.icon_name(), color, 34.0);
+                                        if ui
+                                            .add(LayoutChoice {
+                                                icon,
+                                                label: label.clone(),
+                                                selected: active,
+                                            })
+                                            .aria_role(cpui::accesskit::Role::Button)
+                                            .aria_label(label)
+                                            .clicked()
+                                        {
+                                            chosen_layout = Some(layout);
+                                            ui.close_popover();
+                                        }
+                                    }
+                                });
+                            });
                     });
-                });
             });
+        if popup {
+            self.window.popup_open = true;
+        }
         if top_bar_response.double_clicked() {
             ui.set_window_maximized(!ui.window_maximized());
         }
@@ -449,6 +751,9 @@ impl FinderApp {
         for (task_id, kind) in requests {
             self.run_task_action(task_id, kind);
         }
+        for action in actions {
+            self.apply_pane_action(pool, action);
+        }
     }
 
     /// 探测四个常见云盘目录（iCloud、Dropbox、OneDrive、Google Drive）是否存在。
@@ -456,17 +761,56 @@ impl FinderApp {
     pub(super) fn probe_sidebar_clouds(&mut self) {
         let home = self.home_dir.clone();
         let mut clouds: Vec<(String, String)> = Vec::new();
-        let icloud = Path::new(&home).join("Library/Mobile Documents/com~apple~CloudDocs");
-        if icloud.is_dir() {
-            clouds.push((icloud.to_string_lossy().into_owned(), tr0("ui.760")));
-        }
-        for name in ["Dropbox", "OneDrive", "Google Drive"] {
-            let path = Path::new(&home).join(name);
-            if path.is_dir() {
-                clouds.push((path.to_string_lossy().into_owned(), name.to_owned()));
+        let mut aliases: Vec<(String, String)> = Vec::new();
+        let storage = Path::new(&home).join("Library/CloudStorage");
+        let mut push = |path: String, label: String| {
+            if !Path::new(&path).is_dir() {
+                return;
             }
+            let resolved = super::navigate::resolve_dir_path(path);
+            if clouds.iter().any(|(existing, _)| *existing == resolved) {
+                return;
+            }
+            // File Provider 的云盘根目录可能把「我的云端硬盘」等目录做成指向家目录的符号链接；
+            // 记下这些目标，进入它们时仍归到对应云盘项高亮。
+            if Path::new(&resolved).starts_with(&storage) {
+                if let Ok(entries) = std::fs::read_dir(&resolved) {
+                    for entry in entries.flatten() {
+                        let Ok(kind) = entry.file_type() else {
+                            continue;
+                        };
+                        if !kind.is_symlink() {
+                            continue;
+                        }
+                        let target = super::navigate::resolve_dir_path(
+                            entry.path().to_string_lossy().into_owned(),
+                        );
+                        if target == resolved || !Path::new(&target).is_dir() {
+                            continue;
+                        }
+                        if !aliases.iter().any(|(existing, _)| *existing == target) {
+                            aliases.push((target, resolved.clone()));
+                        }
+                    }
+                }
+            }
+            clouds.push((resolved, label));
+        };
+        push(
+            Path::new(&home)
+                .join("Library/Mobile Documents/com~apple~CloudDocs")
+                .to_string_lossy()
+                .into_owned(),
+            tr0("ui.760"),
+        );
+        for name in ["Dropbox", "OneDrive", "Google Drive"] {
+            push(
+                Path::new(&home).join(name).to_string_lossy().into_owned(),
+                name.to_owned(),
+            );
         }
         self.sidebar_clouds = clouds;
+        self.sidebar_cloud_aliases = aliases;
     }
 
     pub(super) fn refresh_sidebar_cache(&mut self) {
@@ -522,6 +866,11 @@ impl FinderApp {
         // 常用位置顺序随 `settings_version` 刷新到缓存，这里每帧直接读，不再查 SQLite。
         let order = self.sidebar_favorites_order.clone();
         let mut pins = prefs.pins.clone();
+        let home_label = Path::new(&home)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| tr0("sidebar.home"));
         for token in &order {
             if is_pin_token(token) {
                 let path = pin_path_from_token(token).to_owned();
@@ -546,7 +895,7 @@ impl FinderApp {
             }
             let (path, label, icon, always) = match token.as_str() {
                 "trash" => (TRASH_PATH.to_owned(), tr0("sidebar.trash"), "trash", true),
-                "home" => (home.clone(), tr0("sidebar.home"), "home", true),
+                "home" => (home.clone(), home_label.clone(), "home", true),
                 "applications" => (
                     APPLICATIONS_PATH.to_owned(),
                     tr0("sidebar.applications"),
@@ -627,6 +976,9 @@ impl FinderApp {
             }
             disks.push(disk.clone());
         }
+        let mounts = self.network.mounts.clone();
+        // 网络挂载只在「磁盘」组的挂载小节显示，磁盘列表不再重复列出同一个卷。
+        disks.retain(|disk| !mounts.iter().any(|mount| mount.mount_point == disk.path));
         // 挂载的磁盘映像（dmg、iso 等）单独放进「挂载」分组，磁盘分组只留真实卷。
         let disk_images: Vec<contracts::DiskInfo> = disks
             .iter()
@@ -635,37 +987,87 @@ impl FinderApp {
             .collect();
         disks.retain(|disk| !disk.is_disk_image);
         let container_mounts = self.container_mounts.clone();
+        // 容器挂载的虚拟卷只在「挂载」组显示，不在「磁盘」组重复出现。
+        let disks =
+            crate::logic::sidebar::drop_container_mount_disks(disks, &container_mounts, |disk| {
+                disk.path.as_str()
+            });
         let mut container_ejects: Vec<String> = Vec::new();
         // 云盘目录探测结果在首帧缓存一次（`probe_sidebar_clouds`），这里每帧直接读。
         let clouds = self.sidebar_clouds.clone();
+        let cloud_aliases = self.sidebar_cloud_aliases.clone();
         let tags: Vec<contracts::Tag> = if self.home.tags.is_empty() {
             self.tags_cache.clone()
         } else {
             self.home.tags.clone()
         };
         let current_path = self.window.panes[active_pool].path.clone();
-        let current_tag = if self.window.workspace.is_none() && current_path == HOME_PATH {
-            Some(self.home.collection_key.clone()).filter(|key| !key.is_empty())
+        let current_tag = if self.window.workspace.is_none() {
+            if let Some(id) = tag_id_from_path(&current_path) {
+                Some(id.to_owned())
+            } else if current_path == HOME_PATH {
+                Some(self.home.collection_key.clone()).filter(|key| !key.is_empty())
+            } else {
+                None
+            }
         } else {
             None
         };
-        let mut current = current_path;
+        let mut current = current_path.clone();
+        let mut location_matches: Vec<(String, String)> = Vec::new();
+        for disk in disks.iter().chain(disk_images.iter()) {
+            location_matches.push((disk.path.clone(), disk.path.clone()));
+        }
+        for (path, _) in &clouds {
+            location_matches.push((path.clone(), path.clone()));
+        }
+        for (target, root) in &cloud_aliases {
+            location_matches.push((target.clone(), root.clone()));
+        }
+        for mount in &mounts {
+            location_matches.push((mount.mount_point.clone(), mount.mount_point.clone()));
+        }
+        for mount in &container_mounts {
+            if let Some(path) = &mount.path {
+                location_matches.push((path.clone(), path.clone()));
+            }
+        }
+        let exact_path_item = favorite_items
+            .iter()
+            .any(|(_, path, _, _)| super::navigate::resolve_dir_path(path.clone()) == current_path)
+            || groups.iter().any(|group| {
+                group
+                    .paths
+                    .iter()
+                    .any(|path| super::navigate::resolve_dir_path(path.clone()) == current_path)
+            });
+        // 工作台页面打开时路径项不参与选中，避免页面项和上次目录同时高亮。
+        let mut selected_path = if self.window.workspace.is_some() {
+            String::new()
+        } else if exact_path_item {
+            current.clone()
+        } else {
+            location_highlight(&current_path, &location_matches)
+                .map(str::to_owned)
+                .unwrap_or_else(|| current.clone())
+        };
+        let initial_selected_path = selected_path.clone();
+        let mut force_navigate = false;
+        let mut tag_clicked = false;
         let mut selected_tag = current_tag.clone();
         let mut favorite_drops: Vec<(String, bool, DragPaths)> = Vec::new();
         let mut favorite_reorders: Vec<(String, String, bool)> = Vec::new();
         let mut unpin_requests: Vec<String> = Vec::new();
         let mut eject_requests: Vec<String> = Vec::new();
         let mut workspace_current = self.window.workspace;
-        let mounts = self.network.mounts.clone();
         let mount_icons = self.mount_icons.clone();
         let mut unmount_request: Option<MountInfo> = None;
-        let mut open_mount: Option<String> = None;
         let mut leave_for_favorite = false;
         let mut open_settings_requested = false;
         let mut collapse_updates: Vec<(String, bool)> = Vec::new();
         let collapsed = prefs.collapsed.clone();
         let mut sidebar_theme = theme;
-        sidebar_theme.row_height = 26.0;
+        sidebar_theme.row_height = (theme.font_size + 13.0).max(26.0);
         // 选中/悬停底色用强调色与背景混合，避免与侧栏卡片底色相同导致看不见。
         sidebar_theme.muted = theme.accent.mix(theme.background, 0.78);
         ui.with_theme(sidebar_theme, |ui| {
@@ -688,11 +1090,10 @@ impl FinderApp {
                                 for (token, path, label, icon) in &favorite_items {
                                     let pinned = is_pin_token(token);
                                     let draggable = token != "workbench";
-                                    // 固定文件夹用放大版文件夹字形，视觉尺寸与其它预设图标一致。
-                                    let icon_name = if pinned { "folder-sidebar" } else { icon };
+                                    let value = super::navigate::resolve_dir_path(path.clone());
                                     ui.stack().w_fill().children(|ui| {
                                         let mut unpin_clicked = false;
-                                        let glyph = glyph_for(ui, icon_name, theme.font_size + 3.0);
+                                        let glyph = glyph_for(ui, icon, theme.font_size + 3.0);
                                         let response = if pinned {
                                             let unpin_icon = glyph_for_color(
                                                 ui,
@@ -702,8 +1103,8 @@ impl FinderApp {
                                             );
                                             let item = ui
                                                 .sidebar_item(
-                                                    &mut current,
-                                                    path.clone(),
+                                                    &mut selected_path,
+                                                    value,
                                                     label.as_str(),
                                                 )
                                                 .icon(glyph)
@@ -714,19 +1115,21 @@ impl FinderApp {
                                                 )
                                                 .response();
                                             if item.clicked() {
+                                                force_navigate = true;
                                                 leave_for_favorite = true;
                                             }
                                             item
                                         } else {
                                             let item = ui
                                                 .sidebar_item(
-                                                    &mut current,
-                                                    path.clone(),
+                                                    &mut selected_path,
+                                                    value,
                                                     label.as_str(),
                                                 )
                                                 .icon(glyph)
                                                 .response();
                                             if item.clicked() {
+                                                force_navigate = true;
                                                 leave_for_favorite = true;
                                             }
                                             item
@@ -737,6 +1140,9 @@ impl FinderApp {
                                         if draggable {
                                             ui.drag_source(&response, || FavoriteDrag {
                                                 token: token.clone(),
+                                                label: label.clone(),
+                                                icon: if pinned { "folder" } else { icon }
+                                                    .to_owned(),
                                             });
                                         }
                                         // 每一行（包括工作台）都可作为拖动目标，首尾行也画插入线。
@@ -804,19 +1210,19 @@ impl FinderApp {
                             let initial = !collapsed.get("locations").copied().unwrap_or(false);
                             let mut open = initial;
                             sidebar_section(ui, tr0("sidebar.locations"), &mut open, |ui| {
-                                if !hidden.get("volume:/").copied().unwrap_or(false) {
-                                    let icon = glyph_for(ui, "hard-drive", theme.font_size + 3.0);
-                                    let response = ui
-                                        .sidebar_item(
-                                            &mut current,
-                                            "/".to_owned(),
-                                            tr0("sidebar.rootVolume"),
-                                        )
-                                        .icon(icon)
-                                        .response();
-                                    if response.clicked() {
-                                        leave_for_favorite = true;
-                                    }
+                                // Macintosh HD 是必选项，固定显示，不受开关控制。
+                                let icon = glyph_for(ui, "hard-drive", theme.font_size + 3.0);
+                                let response = ui
+                                    .sidebar_item(
+                                        &mut selected_path,
+                                        "/".to_owned(),
+                                        tr0("sidebar.rootVolume"),
+                                    )
+                                    .icon(icon)
+                                    .response();
+                                if response.clicked() {
+                                    force_navigate = true;
+                                    leave_for_favorite = true;
                                 }
                                 for disk in &disks {
                                     // 侧栏「磁盘」里的卷（含外置卷/网络卷）统一走按路径缓存的原生图标，
@@ -829,25 +1235,46 @@ impl FinderApp {
                                         .unwrap_or_else(|| {
                                             glyph_for(ui, "hard-drive", theme.font_size + 3.0)
                                         });
-                                    let response = ui
+                                    let eject_icon =
+                                        glyph_for_color(ui, "eject", theme.muted_foreground, 14.0);
+                                    let mut eject_clicked = false;
+                                    let item = ui
                                         .sidebar_item(
-                                            &mut current,
+                                            &mut selected_path,
                                             disk.path.clone(),
                                             disk.name.clone(),
                                         )
-                                        .icon(icon)
-                                        .response();
+                                        .icon(icon);
+                                    let item = if disk.can_eject {
+                                        item.action(
+                                            eject_icon,
+                                            tr0("disk-eject"),
+                                            &mut eject_clicked,
+                                        )
+                                    } else {
+                                        item
+                                    };
+                                    let response = item.response();
+                                    if eject_clicked {
+                                        eject_requests.push(disk.path.clone());
+                                    }
                                     if response.clicked() {
+                                        force_navigate = true;
                                         leave_for_favorite = true;
                                     }
                                 }
                                 for (path, label) in &clouds {
                                     let icon = glyph_for(ui, "cloud", theme.font_size + 3.0);
                                     let response = ui
-                                        .sidebar_item(&mut current, path.clone(), label.as_str())
+                                        .sidebar_item(
+                                            &mut selected_path,
+                                            path.clone(),
+                                            label.as_str(),
+                                        )
                                         .icon(icon)
                                         .response();
                                     if response.clicked() {
+                                        force_navigate = true;
                                         leave_for_favorite = true;
                                     }
                                 }
@@ -867,29 +1294,43 @@ impl FinderApp {
                                             .unwrap_or_else(|| {
                                                 glyph_for(ui, "cloud", theme.font_size + 3.0)
                                             });
-                                        ui.row().w_fill().gap(2).items_center().children(|ui| {
-                                            ui.row().fill().overflow_hidden().children(|ui| {
-                                                if ui
-                                                    .button(mount.mount_point.clone())
-                                                    .icon(mount_icon)
-                                                    .small()
-                                                    .ghost()
-                                                    .clicked()
-                                                {
-                                                    open_mount = Some(mount.mount_point.clone());
-                                                }
-                                            });
-                                            if ui
-                                                .button(tr0("network.disconnect"))
-                                                .small()
-                                                .ghost()
-                                                .clicked()
-                                            {
-                                                unmount_request = Some(mount.clone());
-                                            }
-                                        });
+                                        let eject_icon = glyph_for_color(
+                                            ui,
+                                            "eject",
+                                            theme.muted_foreground,
+                                            14.0,
+                                        );
+                                        let mut disconnect_clicked = false;
+                                        let response = ui
+                                            .sidebar_item(
+                                                &mut selected_path,
+                                                mount.mount_point.clone(),
+                                                mount.mount_point.clone(),
+                                            )
+                                            .icon(mount_icon)
+                                            .action(
+                                                eject_icon,
+                                                tr0("network.disconnect"),
+                                                &mut disconnect_clicked,
+                                            )
+                                            .response();
+                                        if disconnect_clicked {
+                                            unmount_request = Some(mount.clone());
+                                        }
+                                        if response.clicked() {
+                                            force_navigate = true;
+                                            leave_for_favorite = true;
+                                        }
                                     }
                                 }
+                                // 网络页归在「磁盘」组底部：它管理的是系统挂载的卷，不是工作台功能。
+                                let network = glyph_for(ui, "network", theme.font_size + 3.0);
+                                ui.sidebar_item(
+                                    &mut workspace_current,
+                                    Some(WorkspacePage::Network),
+                                    tr0("sidebar.network"),
+                                )
+                                .icon(network);
                             });
                             if open != initial {
                                 collapse_updates.push(("locations".to_owned(), open));
@@ -911,7 +1352,7 @@ impl FinderApp {
                                         let mut eject_clicked = false;
                                         let response = ui
                                             .sidebar_item(
-                                                &mut current,
+                                                &mut selected_path,
                                                 disk.path.clone(),
                                                 disk.name.clone(),
                                             )
@@ -926,11 +1367,12 @@ impl FinderApp {
                                             eject_requests.push(disk.path.clone());
                                         }
                                         if response.clicked() {
+                                            force_navigate = true;
                                             leave_for_favorite = true;
                                         }
                                     }
                                     for mount in &container_mounts {
-                                        let icon = glyph_for(ui, "disc", theme.font_size + 3.0);
+                                        let icon = glyph_for(ui, "monitor", theme.font_size + 3.0);
                                         let eject_icon = glyph_for_color(
                                             ui,
                                             "eject",
@@ -943,7 +1385,11 @@ impl FinderApp {
                                             .clone()
                                             .unwrap_or_else(|| format!("container:{}", mount.app));
                                         let response = ui
-                                            .sidebar_item(&mut current, value, mount.name.as_str())
+                                            .sidebar_item(
+                                                &mut selected_path,
+                                                value,
+                                                mount.name.as_str(),
+                                            )
                                             .icon(icon)
                                             .action(
                                                 eject_icon,
@@ -955,9 +1401,8 @@ impl FinderApp {
                                             container_ejects.push(mount.app.clone());
                                         }
                                         if response.clicked() {
-                                            if let Some(path) = &mount.path {
-                                                open_mount = Some(path.clone());
-                                            }
+                                            force_navigate = true;
+                                            leave_for_favorite = true;
                                         }
                                     }
                                 });
@@ -976,13 +1421,6 @@ impl FinderApp {
                                     tr0("ui.552"),
                                 )
                                 .icon(inbox);
-                                let network = glyph_for(ui, "network", theme.font_size + 3.0);
-                                ui.sidebar_item(
-                                    &mut workspace_current,
-                                    Some(WorkspacePage::Network),
-                                    tr0("sidebar.network"),
-                                )
-                                .icon(network);
                                 let tools = glyph_for(ui, "grid", theme.font_size + 3.0);
                                 ui.sidebar_item(
                                     &mut workspace_current,
@@ -1005,12 +1443,19 @@ impl FinderApp {
                                 } else {
                                     for tag in &tags {
                                         let icon = glyph_for(ui, "tag", theme.font_size + 3.0);
-                                        ui.sidebar_item(
-                                            &mut selected_tag,
-                                            Some(tag.id.clone()),
-                                            tag.name.clone(),
-                                        )
-                                        .icon(icon);
+                                        let response = ui
+                                            .sidebar_item(
+                                                &mut selected_tag,
+                                                Some(tag.id.clone()),
+                                                tag.name.clone(),
+                                            )
+                                            .icon(icon)
+                                            .response();
+                                        if response.clicked() {
+                                            current = tag_path(&tag.id);
+                                            tag_clicked = true;
+                                            leave_for_favorite = true;
+                                        }
                                     }
                                 }
                             });
@@ -1025,13 +1470,14 @@ impl FinderApp {
                                 sidebar_section(ui, group.name.clone(), &mut open, |ui| {
                                     for path in &group.paths {
                                         let label = crate::logic::sidebar::folder_name(path);
-                                        let icon =
-                                            glyph_for(ui, "folder-sidebar", theme.font_size + 3.0);
+                                        let icon = glyph_for(ui, "folder", theme.font_size + 3.0);
+                                        let value = super::navigate::resolve_dir_path(path.clone());
                                         let response = ui
-                                            .sidebar_item(&mut current, path.clone(), label)
+                                            .sidebar_item(&mut selected_path, value, label)
                                             .icon(icon)
                                             .response();
                                         if response.clicked() {
+                                            force_navigate = true;
                                             leave_for_favorite = true;
                                         }
                                     }
@@ -1061,6 +1507,9 @@ impl FinderApp {
                     });
                 });
         });
+        if (force_navigate && !tag_clicked) || selected_path != initial_selected_path {
+            current = selected_path;
+        }
         for (source, target, after) in favorite_reorders {
             self.apply_favorite_reorder(&source, &target, after);
         }
@@ -1076,10 +1525,6 @@ impl FinderApp {
         for app in container_ejects {
             std::thread::spawn(move || crate::logic::sidebar::quit_container_runtime(&app));
         }
-        if let Some(mount_point) = open_mount {
-            self.window.workspace = None;
-            self.navigate(active_pool, mount_point);
-        }
         if let Some(mount) = unmount_request {
             self.network.unmount_confirm = Some(mount);
         }
@@ -1087,12 +1532,7 @@ impl FinderApp {
             self.window.workspace = workspace_current;
         }
         if selected_tag != current_tag {
-            self.home.collection_key = selected_tag.unwrap_or_default();
-            if current != HOME_PATH {
-                current = HOME_PATH.to_owned();
-            } else {
-                leave_for_favorite = true;
-            }
+            self.home.collection_key = selected_tag.clone().unwrap_or_default();
         }
         if !collapse_updates.is_empty() {
             for (id, open) in collapse_updates {
@@ -1180,10 +1620,15 @@ impl FinderApp {
                         submit = true;
                     }
                     ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                        if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                        if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                             cancel = true;
                         }
-                        if ui.button(tr0("collections.create")).primary().clicked() {
+                        if ui
+                            .button(tr0("collections.create"))
+                            .small()
+                            .primary()
+                            .clicked()
+                        {
                             submit = true;
                         }
                     });
@@ -1209,7 +1654,7 @@ impl FinderApp {
                         }
                     }
                     ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                        if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                        if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                             cancel = true;
                         }
                     });
@@ -1293,10 +1738,15 @@ impl FinderApp {
                             ui.alert(error.clone());
                         }
                         ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                            if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                            if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                                 cancel = true;
                             }
-                            if ui.button(tr0("collections.create")).primary().clicked() {
+                            if ui
+                                .button(tr0("collections.create"))
+                                .small()
+                                .primary()
+                                .clicked()
+                            {
                                 submit = true;
                             }
                         });
@@ -1346,10 +1796,10 @@ impl FinderApp {
                         ui.alert(error.clone());
                     }
                     ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                        if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                        if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                             cancel = true;
                         }
-                        if ui.button(tr0("ui.325")).primary().clicked() {
+                        if ui.button(tr0("ui.325")).small().primary().clicked() {
                             submit = true;
                         }
                     });
@@ -1445,10 +1895,10 @@ impl FinderApp {
                         changed = true;
                     }
                     ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                        if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                        if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                             cancel = true;
                         }
-                        if ui.button(tr0("ui.026")).primary().clicked() {
+                        if ui.button(tr0("ui.026")).small().primary().clicked() {
                             confirm = true;
                         }
                     });
@@ -1570,10 +2020,10 @@ impl FinderApp {
                             ui.alert(message.clone());
                         }
                         ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                            if ui.button(tr0("dialog.cancel")).ghost().clicked() {
+                            if ui.button(tr0("dialog.cancel")).small().ghost().clicked() {
                                 cancel = true;
                             }
-                            if ui.button(tr0("ui.026")).primary().clicked() {
+                            if ui.button(tr0("ui.026")).small().primary().clicked() {
                                 submit = true;
                             }
                         });

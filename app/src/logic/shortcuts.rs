@@ -224,13 +224,6 @@ pub const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         editable: true,
     },
     ShortcutDefinition {
-        id: "search.global",
-        label: "全局搜索",
-        group: "搜索",
-        default_binding: "cmd+k",
-        editable: true,
-    },
-    ShortcutDefinition {
         id: "nav.path",
         label: "编辑路径",
         group: "导航",
@@ -347,6 +340,13 @@ pub const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         label: "移到废纸篓",
         group: "文件操作",
         default_binding: "cmd+backspace",
+        editable: true,
+    },
+    ShortcutDefinition {
+        id: "file.deletePermanent",
+        label: "永久删除",
+        group: "文件操作",
+        default_binding: "cmd+shift+backspace",
         editable: true,
     },
     ShortcutDefinition {
@@ -484,10 +484,9 @@ pub const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
     },
 ];
 
-/// 导航与文件命令附带的别名：Ctrl 变体，以及前进的 ⌘→、全局搜索的 ⇧⌘F、放大的 ⇧⌘=。
+/// 导航与文件命令附带的别名：Ctrl 变体，以及前进的 ⌘→、放大的 ⇧⌘=。
 pub fn default_aliases(id: &str) -> &'static [&'static str] {
     match id {
-        "search.global" => &["cmd+shift+f"],
         "nav.home" => &["ctrl+shift+h"],
         "nav.up" => &["ctrl+arrowup"],
         "nav.back" => &["ctrl+["],
@@ -749,15 +748,6 @@ mod tests {
             &ShortcutEvent {
                 meta_key: true,
                 shift_key: true,
-                ..event("f")
-            },
-            Some("cmd+k"),
-            &strings(&["cmd+shift+f"])
-        ));
-        assert!(matches_any_shortcut(
-            &ShortcutEvent {
-                meta_key: true,
-                shift_key: true,
                 ..event("=")
             },
             Some("cmd+="),
@@ -913,7 +903,6 @@ mod tests {
         let list = build_shortcuts(&BTreeMap::new());
         for id in [
             "search.page",
-            "search.global",
             "nav.path",
             "nav.home",
             "file.copyPath",

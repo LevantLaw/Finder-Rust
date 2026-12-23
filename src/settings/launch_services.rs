@@ -1,7 +1,8 @@
 //! 基于 macOS Launch Services 的应用候选、默认应用与图标查询。
 //!
-//! 通过 `/usr/bin/osascript -l JavaScript` 调用 AppKit 桥，返回值保持 JSON 字符串，
-//! 调用方无需依赖平台原生库；失败时一律优雅降级为空结果。
+//! 应用候选与默认应用仍通过 `/usr/bin/osascript -l JavaScript` 调用 AppKit 桥，返回值
+//! 保持 JSON 字符串；图标则在进程内用 AppKit 直接绘制（见 [`crate::icons_native`]），
+//! 不再为每个图标启动子进程。失败时一律优雅降级为空结果。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -16,39 +17,17 @@ ObjC.import('Foundation');
 ObjC.import('CoreServices');
 ObjC.bindFunction('UTTypeCreatePreferredIdentifierForTag', ['id', ['id', 'id', 'id']]);
 ObjC.bindFunction('LSSetDefaultRoleHandlerForContentType', ['int', ['id', 'uint32', 'id']]);
-var ICON_SIZE = 256;
-function pngBase64(path, size) {
-  try {
-    var icon = $.NSWorkspace.sharedWorkspace.iconForFile(path);
-    if (!icon || icon.isNil()) return null;
-    var rep = $.NSBitmapImageRep.imageRepWithData(icon.TIFFRepresentation);
-    if (!rep || rep.isNil()) return null;
-    var cg = rep.CGImage;
-    if (!cg) return null;
-    var cs = $.CGColorSpaceCreateDeviceRGB();
-    var ctx = $.CGBitmapContextCreate(null, size, size, 8, size * 4, cs, $.kCGImageAlphaPremultipliedLast);
-    if (!ctx) return null;
-    $.CGContextSetInterpolationQuality(ctx, $.kCGInterpolationHigh);
-    $.CGContextDrawImage(ctx, $.CGRectMake(0, 0, size, size), cg);
-    var outImg = $.CGBitmapContextCreateImage(ctx);
-    var outRep = $.NSBitmapImageRep.alloc.initWithCGImage(outImg);
-    var data = outRep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
-    return data && !data.isNil() ? ObjC.unwrap(data.base64EncodedStringWithOptions(0)) : null;
-  } catch (e) { return null; }
-}
-function infoForURL(url, withIcon) {
+function infoForURL(url) {
   try {
     var bundle = $.NSBundle.bundleWithURL(url);
     var id = bundle && !bundle.isNil() ? ObjC.unwrap(bundle.bundleIdentifier) : null;
     if (!id) return null;
     var path = ObjC.unwrap(url.path);
-    var info = {
+    return {
       name: ObjC.unwrap(url.URLByDeletingPathExtension.lastPathComponent),
       bundleId: id,
       path: path
     };
-    if (withIcon) info.iconBase64 = pngBase64(path, ICON_SIZE);
-    return info;
   } catch (e) { return null; }
 }
 function run(argv) {
@@ -60,7 +39,7 @@ function run(argv) {
       if (mode === 'default') {
         var appURL = ws.URLForApplicationToOpenURL(fileURL);
         if (!appURL || appURL.isNil()) return '';
-        var info = infoForURL(appURL, true);
+        var info = infoForURL(appURL);
         return info ? JSON.stringify(info) : '';
       }
       var ordered = [];
@@ -79,7 +58,7 @@ function run(argv) {
         var id = bundle && !bundle.isNil() ? ObjC.unwrap(bundle.bundleIdentifier) : null;
         if (!id || seen[id]) continue;
         seen[id] = true;
-        var entry = infoForURL(u, false);
+        var entry = infoForURL(u);
         if (entry) out.push(entry);
       }
       return JSON.stringify(out);
@@ -104,7 +83,7 @@ function run(argv) {
           var id = bundle && !bundle.isNil() ? ObjC.unwrap(bundle.bundleIdentifier) : null;
           if (!id || seen[id]) continue;
           seen[id] = true;
-          var entry = infoForURL(u, false);
+          var entry = infoForURL(u);
           if (entry) list.push(entry);
         }
         out.push(list);
@@ -115,13 +94,8 @@ function run(argv) {
       var out = [];
       for (var i = 1; i < argv.length; i++) {
         var url = ws.URLForApplicationWithBundleIdentifier(argv[i]);
-        out.push(url && !url.isNil() ? infoForURL(url, true) : null);
+        out.push(url && !url.isNil() ? infoForURL(url) : null);
       }
-      return JSON.stringify(out);
-    }
-    if (mode === 'icons') {
-      var out = [];
-      for (var i = 1; i < argv.length; i++) out.push(pngBase64(argv[i], ICON_SIZE));
       return JSON.stringify(out);
     }
     if (mode === 'app-path') {
@@ -416,7 +390,9 @@ pub fn applications_for_extensions(extensions: &[String]) -> String {
 pub fn default_application(path: &str) -> Option<String> {
     let raw = run_script(&["default", path])?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
-    parse_app_info_value(&parsed).map(|info| info.to_string())
+    let mut info = parse_app_info_value(&parsed)?;
+    fill_app_icons(&mut info);
+    Some(info.to_string())
 }
 
 /// 为扩展名设置系统默认应用；成功后清掉对应候选缓存。
@@ -470,8 +446,9 @@ pub fn bundle_infos(bundle_ids: &[String]) -> HashMap<String, Value> {
         };
         let mut cache_updates = Vec::new();
         for (index, id) in missing.iter().enumerate() {
-            let info = items.get(index).and_then(parse_app_info_value);
-            if let Some(info) = &info {
+            let mut info = items.get(index).and_then(parse_app_info_value);
+            if let Some(info) = info.as_mut() {
+                fill_app_icons(info);
                 result.insert(id.clone(), info.clone());
             }
             cache_updates.push((id.clone(), info));
@@ -511,10 +488,10 @@ pub fn icon_for_path(path: &str) -> Option<String> {
 
 /// 批量读取多个应用路径的图标；无法读取的项返回 `None`。
 ///
-/// 结果按路径与修改时间缓存在内存中；未命中的项分块并行调用 JXA 生成，
-/// 同一批里的重复路径只生成一次。
+/// 结果按路径与修改时间缓存在内存中；未命中的项用进程内 AppKit 直接绘制
+/// （见 `icons_native`），同一批里的重复路径只取一次。
 pub fn icons_for_paths(paths: &[String]) -> Vec<Option<String>> {
-    icons_for_paths_impl(paths, fetch_icons_chunk)
+    icons_for_paths_impl(paths, crate::icons_native::fetch_icons)
 }
 
 const MAX_ICON_CACHE_ENTRIES: usize = 256;
@@ -586,40 +563,10 @@ fn icon_cache() -> &'static Mutex<IconCache> {
     CACHE.get_or_init(|| Mutex::new(IconCache::new()))
 }
 
-fn icon_fetch_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
 fn path_mtime(path: &str) -> Option<SystemTime> {
     std::fs::metadata(path)
         .ok()
         .and_then(|meta| meta.modified().ok())
-}
-
-fn fetch_icons_chunk(chunk: &[String]) -> Vec<Option<String>> {
-    if chunk.is_empty() {
-        return Vec::new();
-    }
-    let mut args: Vec<&str> = Vec::with_capacity(chunk.len() + 1);
-    args.push("icons");
-    args.extend(chunk.iter().map(String::as_str));
-    let Some(raw) = run_script(&args) else {
-        return vec![None; chunk.len()];
-    };
-    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-    let Some(items) = parsed.as_array() else {
-        return vec![None; chunk.len()];
-    };
-    (0..chunk.len())
-        .map(|index| {
-            items
-                .get(index)
-                .and_then(Value::as_str)
-                .filter(|icon| !icon.is_empty())
-                .map(str::to_owned)
-        })
-        .collect()
 }
 
 fn icons_for_paths_impl<F>(paths: &[String], fetch: F) -> Vec<Option<String>>
@@ -629,8 +576,6 @@ where
     if paths.is_empty() {
         return Vec::new();
     }
-    // 串行化未命中的抓取，避免多个并发调用重复生成同一批图标。
-    let _guard = icon_fetch_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut result = vec![None; paths.len()];
     let mut miss_indices: HashMap<String, Vec<usize>> = HashMap::new();
     {
@@ -686,66 +631,88 @@ where
 }
 
 fn collect_missing_icon_paths(value: &Value, out: &mut Vec<String>, seen: &mut HashSet<String>) {
-    let Value::Array(items) = value else {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                collect_missing_icon_path_from_item(item, out, seen);
+            }
+        }
+        other => collect_missing_icon_path_from_item(other, out, seen),
+    }
+}
+
+fn collect_missing_icon_path_from_item(
+    item: &Value,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    let Some(path) = item.get("path").and_then(Value::as_str) else {
         return;
     };
-    for item in items {
-        let Some(path) = item.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        if path.is_empty() {
-            continue;
-        }
-        let has_icon = item
-            .get("iconBase64")
-            .and_then(Value::as_str)
-            .is_some_and(|icon| !icon.is_empty());
-        if !has_icon && seen.insert(path.to_owned()) {
-            out.push(path.to_owned());
-        }
+    if path.is_empty() {
+        return;
+    }
+    let has_icon = item
+        .get("iconBase64")
+        .and_then(Value::as_str)
+        .is_some_and(|icon| !icon.is_empty());
+    if !has_icon && seen.insert(path.to_owned()) {
+        out.push(path.to_owned());
     }
 }
 
 fn apply_icon_map(value: &mut Value, icons: &HashMap<String, Option<String>>) {
-    let Value::Array(items) = value else {
-        return;
-    };
-    for item in items.iter_mut() {
-        let Some(obj) = item.as_object_mut() else {
-            continue;
-        };
-        let has_icon = obj
-            .get("iconBase64")
-            .and_then(Value::as_str)
-            .is_some_and(|icon| !icon.is_empty());
-        if has_icon {
-            continue;
+    match value {
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                apply_icon_to_item(item, icons);
+            }
         }
-        let icon = obj
-            .get("path")
-            .and_then(Value::as_str)
-            .and_then(|path| icons.get(path))
-            .cloned()
-            .flatten();
-        obj.insert(
-            "iconBase64".into(),
-            icon.map(Value::String).unwrap_or(Value::Null),
-        );
+        other => apply_icon_to_item(other, icons),
     }
 }
 
+fn apply_icon_to_item(item: &mut Value, icons: &HashMap<String, Option<String>>) {
+    let Some(obj) = item.as_object_mut() else {
+        return;
+    };
+    let has_icon = obj
+        .get("iconBase64")
+        .and_then(Value::as_str)
+        .is_some_and(|icon| !icon.is_empty());
+    if has_icon {
+        return;
+    }
+    let icon = obj
+        .get("path")
+        .and_then(Value::as_str)
+        .and_then(|path| icons.get(path))
+        .cloned()
+        .flatten();
+    obj.insert(
+        "iconBase64".into(),
+        icon.map(Value::String).unwrap_or(Value::Null),
+    );
+}
+
 fn fill_app_icons(value: &mut Value) {
+    fill_app_icons_with(value, icons_for_paths);
+}
+
+fn fill_app_icons_with<F>(value: &mut Value, fetch: F)
+where
+    F: FnOnce(&[String]) -> Vec<Option<String>>,
+{
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     collect_missing_icon_paths(value, &mut paths, &mut seen);
     if paths.is_empty() {
         return;
     }
-    let icons = icons_for_paths(&paths);
+    let icons = fetch(&paths);
     let map: HashMap<String, Option<String>> = paths.into_iter().zip(icons).collect();
     apply_icon_map(value, &map);
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,6 +760,32 @@ mod tests {
     fn batch_extensions_returns_empty_lists_for_invalid_input() {
         let out = applications_for_extensions(&["../txt".into(), "".into()]);
         assert_eq!(out, "[[],[]]");
+    }
+
+    #[test]
+    fn fill_app_icons_fills_single_object_and_array() {
+        let mut single = serde_json::json!({
+            "name": "CustomApp",
+            "bundleId": "com.example.custom",
+            "path": "/Applications/Custom.app",
+            "iconBase64": null
+        });
+        fill_app_icons_with(&mut single, |paths| {
+            assert_eq!(paths, &["/Applications/Custom.app"]);
+            vec![Some("BASE64_SINGLE".to_owned())]
+        });
+        assert_eq!(single["iconBase64"], "BASE64_SINGLE");
+
+        let mut list = serde_json::json!([
+            {"name": "Has", "path": "/A.app", "iconBase64": "EXISTING"},
+            {"name": "Missing", "path": "/B.app", "iconBase64": null}
+        ]);
+        fill_app_icons_with(&mut list, |paths| {
+            assert_eq!(paths, &["/B.app"]);
+            vec![Some("BASE64_B".to_owned())]
+        });
+        assert_eq!(list[0]["iconBase64"], "EXISTING");
+        assert_eq!(list[1]["iconBase64"], "BASE64_B");
     }
 
     #[test]

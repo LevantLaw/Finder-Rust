@@ -17,6 +17,8 @@ pub enum ToolsTab {
 pub struct ToolsState {
     pub tab: ToolsTab,
     pub disks: Vec<DiskInfo>,
+    /// 磁盘管理页当前展开详情的卷路径；`None` 显示概览列表。
+    pub selected_disk: Option<String>,
     pub photo_path: String,
     pub meta: Option<PhotoMetadata>,
     pub cover: Option<String>,
@@ -39,6 +41,7 @@ impl Default for ToolsState {
         Self {
             tab: ToolsTab::Disks,
             disks: Vec::new(),
+            selected_disk: None,
             photo_path: String::new(),
             meta: None,
             cover: None,
@@ -62,6 +65,10 @@ impl Default for ToolsState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolsAction {
     SetTab(ToolsTab),
+    /// 点开某个卷的详情。
+    SelectDisk(String),
+    /// 从详情返回概览列表。
+    BackToDisks,
     Close,
     Refresh,
     Eject(String),

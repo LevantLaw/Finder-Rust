@@ -8,17 +8,27 @@ impl FinderApp {
         };
         self.settings.apply_setting(key, &previous);
         if let Some(SettingsPageData::Appearance(d)) = self.settings.data.as_mut() {
-            if key == crate::logic::settings_model::FONT_UI_SIZE_KEY {
-                if let Ok(size) = previous.trim().parse::<u32>() {
-                    self.ui_font_size = crate::logic::settings_model::clamp_ui_font_size(size);
-                    self.themes_dirty = true;
+            let size = previous.trim().parse::<u32>().ok();
+            match key {
+                crate::logic::settings_model::FONT_UI_SIZE_KEY => {
+                    if let Some(size) = size {
+                        self.ui_font_size = crate::logic::settings_model::clamp_ui_font_size(size);
+                        self.themes_dirty = true;
+                    }
                 }
-            }
-            if key == crate::logic::settings_model::FONT_ICON_LABEL_SIZE_KEY {
-                if let Ok(size) = previous.trim().parse::<u32>() {
-                    self.icon_label_size =
-                        crate::logic::settings_model::clamp_icon_label_size(size);
+                crate::logic::settings_model::FONT_ICON_LABEL_SIZE_KEY => {
+                    if let Some(size) = size {
+                        self.icon_label_size =
+                            crate::logic::settings_model::clamp_icon_label_size(size);
+                    }
                 }
+                crate::logic::settings_model::FONT_PANE_SIZE_KEY => {
+                    if let Some(size) = size {
+                        self.pane_font_size =
+                            crate::logic::settings_model::clamp_ui_font_size(size);
+                    }
+                }
+                _ => {}
             }
             if key == crate::logic::settings_model::FONT_FAMILY_KEY {
                 d.restart_hint = false;
@@ -81,12 +91,13 @@ impl FinderApp {
         self.settings.conflict.is_some()
     }
 
-    pub fn settings_index_cleared(&self) -> bool {
-        self.settings.index_cleared
-    }
-
     pub fn settings_last_default_app(&self) -> Option<(String, String)> {
         self.settings.last_default_app.clone()
+    }
+
+    /// 最近一次点权限开关请求打开的系统权限项。
+    pub fn last_opened_permission(&self) -> Option<crate::permissions::PermissionKind> {
+        self.settings.last_opened_permission
     }
 
     pub fn settings_last_shortcut_attempt(&self) -> Option<(String, String)> {
@@ -99,6 +110,10 @@ impl FinderApp {
 
     pub fn ui_font_size(&self) -> u32 {
         self.ui_font_size
+    }
+
+    pub fn pane_font_size(&self) -> u32 {
+        self.pane_font_size
     }
 
     pub fn icon_label_size(&self) -> u32 {
@@ -186,6 +201,7 @@ impl FinderApp {
         self.settings.data = None;
         if page == SettingsPage::About {
             crate::migration_ui::handle_migration_action(self, MigrationAction::Load);
+            self.maybe_auto_check_update();
         }
         let services = Arc::clone(&self.shared.services);
         let sink = Arc::clone(&self.shared.sink);
@@ -377,30 +393,197 @@ impl FinderApp {
             ui.open_dialog(crate::settings_ui::SETTINGS_DIALOG_KEY);
             self.settings_dialog_open = true;
         }
+        // 用户跳去系统设置授权后回到本窗口：重读一次系统权限，开关跟着更新。
+        let focused = ui.window_focused();
+        if focused && !self.window_was_focused {
+            self.refresh_permission_rows();
+        }
+        self.window_was_focused = focused;
         let mut settings = std::mem::take(&mut self.settings);
         let mut focus_pending = self.settings_focus_pending.take();
         let mut migration = std::mem::take(&mut self.migration);
-        let mut sandbox = std::mem::take(&mut self.sandbox);
-        let mut sandbox_actions = Vec::new();
         let actions = crate::settings_ui::render(
             ui,
             crate::settings_ui::SETTINGS_DIALOG_KEY,
             &mut settings,
             &mut focus_pending,
             &mut migration,
-            &mut sandbox,
-            &mut sandbox_actions,
         );
         self.settings_focus_pending = focus_pending;
         self.settings = settings;
         self.migration = migration;
-        self.sandbox = sandbox;
         for action in actions {
             self.handle_settings_action(ui, action);
         }
-        for action in sandbox_actions {
-            self.handle_sandbox_action(action);
+    }
+
+    /// 重新探测系统权限，结果直接写回通用页数据（不重建整页，避免闪一下）。
+    pub(super) fn refresh_permission_rows(&mut self) {
+        let Some(SettingsPageData::General(d)) = self.settings.data.as_mut() else {
+            return;
+        };
+        d.permissions = crate::permissions::probe_all();
+    }
+
+    /// 拉取最新版本信息；`settings.update.phase` 同步切到「检查中 / 已有新版本 / 已是最新 / 失败」。
+    pub(super) fn spawn_update_check(&mut self, manual: bool) {
+        if matches!(
+            self.settings.update.phase,
+            UpdatePhase::Checking | UpdatePhase::Downloading
+        ) {
+            return;
         }
+        self.settings.update_check_manual = manual;
+        self.settings.update = crate::state::UpdateView {
+            phase: UpdatePhase::Checking,
+            ..Default::default()
+        };
+        let op_id = self.next_op();
+        self.latest_op.insert(OpSlot::Update, op_id);
+        let sink = Arc::clone(&self.shared.sink);
+        let _ = thread::Builder::new()
+            .name("finder-update-check".into())
+            .spawn(move || {
+                let result = crate::updater::fetch_latest();
+                sink.send(AppEvent::UpdateChecked { op_id, result });
+            });
+    }
+
+    /// 版本检查结果到达：比当前版本新才进入「可下载」，否则保持「已是最新」。
+    pub(super) fn apply_update_checked(
+        &mut self,
+        result: Result<crate::logic::update::ReleaseInfo, AppError>,
+    ) {
+        match result {
+            Ok(release) => {
+                let current = env!("CARGO_PKG_VERSION");
+                if crate::logic::update::is_newer(current, &release.version) {
+                    self.settings.update = crate::state::UpdateView {
+                        phase: UpdatePhase::Available,
+                        version: release.version,
+                        notes: release.notes,
+                        release_url: release.url,
+                        asset_url: release.asset_url,
+                        download_path: None,
+                        error: None,
+                    };
+                } else {
+                    self.settings.update = crate::state::UpdateView {
+                        phase: UpdatePhase::UpToDate,
+                        ..Default::default()
+                    };
+                }
+            }
+            Err(error) => {
+                // 失败静默回到「空闲」，错误只在关于页显示，不打断其他操作。
+                self.settings.update = crate::state::UpdateView {
+                    phase: UpdatePhase::Failed,
+                    error: Some(error.message),
+                    ..Default::default()
+                };
+            }
+        }
+        // 无论成功还是失败都记下检查时间，离线时不会每次启动都重试。
+        let now = unix_now();
+        let _ = self
+            .shared
+            .services
+            .set_setting("update_last_checked_at".into(), now.to_string());
+        // 手动检查发现新版本时直接下载；自动检查则按「更新时自动下载」开关决定。
+        if self.settings.update.phase == UpdatePhase::Available
+            && self.settings.update.asset_url.is_some()
+            && (self.settings.update_check_manual || self.update_auto_download_enabled())
+        {
+            self.spawn_update_download();
+        }
+    }
+
+    /// 读取「更新时自动下载」开关（缺省关闭）。
+    fn update_auto_download_enabled(&self) -> bool {
+        if let Some(SettingsPageData::About(d)) = self.settings.data.as_ref() {
+            return d.auto_download;
+        }
+        let value = self
+            .shared
+            .services
+            .get_setting("update_auto_download".into())
+            .ok()
+            .flatten();
+        crate::logic::thumbnail::parse_bool_setting(value.as_deref(), false)
+    }
+
+    /// 下载发现的新版本安装包；没有可用下载地址时直接标记失败。
+    pub(super) fn spawn_update_download(&mut self) {
+        if self.settings.update.phase == UpdatePhase::Downloading {
+            return;
+        }
+        let Some(url) = self.settings.update.asset_url.clone() else {
+            self.settings.update.phase = UpdatePhase::Failed;
+            self.settings.update.error = Some(tr0("settings.update.no_asset"));
+            return;
+        };
+        let version = self.settings.update.version.clone();
+        self.settings.update.phase = UpdatePhase::Downloading;
+        self.settings.update.error = None;
+        let op_id = self.next_op();
+        self.latest_op.insert(OpSlot::Update, op_id);
+        let sink = Arc::clone(&self.shared.sink);
+        let _ = thread::Builder::new()
+            .name("finder-update-download".into())
+            .spawn(move || {
+                let result = crate::updater::download(&url, &version);
+                sink.send(AppEvent::UpdateDownloaded { op_id, result });
+            });
+    }
+
+    /// 关于页打开或启动时触发一次自动检查；已有结果或正在下载时不重复发起。
+    ///
+    /// 只在打包后的 `.app` 里自动检查：开发环境运行的裸二进制没有可替换的 bundle，
+    /// 也没必要走网络。是否开启由设置项 `update_auto_check` 控制（缺省开启），
+    /// 距上次检查（`update_last_checked_at`）不足 24 小时时跳过。
+    pub(super) fn maybe_auto_check_update(&mut self) {
+        if self.settings.update_checked_once || !crate::updater::running_in_bundle() {
+            return;
+        }
+        let read = |key: &str| {
+            self.shared
+                .services
+                .get_setting(key.to_owned())
+                .ok()
+                .flatten()
+        };
+        let enabled =
+            crate::logic::thumbnail::parse_bool_setting(read("update_auto_check").as_deref(), true);
+        if !enabled {
+            return;
+        }
+        let last_checked =
+            read("update_last_checked_at").and_then(|raw| raw.trim().parse::<i64>().ok());
+        if !crate::logic::update::auto_check_due(last_checked, unix_now()) {
+            return;
+        }
+        if matches!(
+            self.settings.update.phase,
+            UpdatePhase::Idle | UpdatePhase::Failed
+        ) {
+            self.settings.update_checked_once = true;
+            self.spawn_update_check(false);
+        }
+    }
+
+    /// 测试访问器：关于页当前更新阶段。
+    pub fn update_phase(&self) -> UpdatePhase {
+        self.settings.update.phase
+    }
+
+    /// 测试访问器：关于页当前发现的版本号。
+    pub fn update_version(&self) -> Option<&str> {
+        (!self.settings.update.version.is_empty()).then_some(self.settings.update.version.as_str())
+    }
+
+    /// 测试访问器：把更新检查当作正在等待这个 op_id 的结果。
+    pub fn debug_set_update_op_id(&mut self, op_id: u64) {
+        self.latest_op.insert(OpSlot::Update, op_id);
     }
 
     pub(super) fn spawn_set_shortcut(&mut self, id: String, binding: String) {
@@ -481,15 +664,40 @@ impl FinderApp {
         match action {
             A::Close => self.close_settings(ui),
             A::SelectPage(page) => {
+                if page == SettingsPage::About && self.settings.page != SettingsPage::About {
+                    self.settings.previous_page = self.settings.page;
+                }
                 self.settings.page = page;
                 self.load_settings_page(page);
+            }
+            A::AboutBack => {
+                let previous = match self.settings.previous_page {
+                    SettingsPage::About => SettingsPage::General,
+                    page => page,
+                };
+                self.settings.page = previous;
+                self.load_settings_page(previous);
             }
             A::Reload => self.load_settings_page(self.settings.page),
             A::BoolChanged { key, value } => {
                 self.sync_search_option(&key, value);
                 self.write_setting(&key, if value { "true" } else { "false" });
+                match (key.as_str(), value) {
+                    ("update_auto_check", true) => self.maybe_auto_check_update(),
+                    ("update_auto_download", true)
+                        if self.settings.update.phase == UpdatePhase::Available
+                            && self.settings.update.asset_url.is_some() =>
+                    {
+                        self.spawn_update_download();
+                    }
+                    _ => {}
+                }
             }
             A::StringChanged { key, value } => self.write_setting(&key, &value),
+            A::OpenPermission(kind) => {
+                self.settings.last_opened_permission = Some(kind);
+                let _ = crate::permissions::open_settings(kind);
+            }
             A::LanguageChanged(value) => {
                 let previous = self
                     .shared
@@ -506,6 +714,7 @@ impl FinderApp {
                 let resolved = i18n::install_for(&value);
                 ui.set_language(&resolved);
                 self.language = resolved.clone();
+                self.mark_all_panes_dirty();
                 let services = Arc::clone(&self.shared.services);
                 let sink = Arc::clone(&self.shared.sink);
                 let _ = thread::Builder::new()
@@ -644,6 +853,13 @@ impl FinderApp {
                 self.write_setting(
                     crate::logic::settings_model::FONT_UI_SIZE_KEY,
                     &self.ui_font_size.to_string(),
+                );
+            }
+            A::PaneFontSizeChanged(value) => {
+                self.pane_font_size = crate::logic::settings_model::clamp_ui_font_size(value);
+                self.write_setting(
+                    crate::logic::settings_model::FONT_PANE_SIZE_KEY,
+                    &self.pane_font_size.to_string(),
                 );
             }
             A::IconLabelSizeChanged(value) => {
@@ -791,105 +1007,6 @@ impl FinderApp {
                     Ok(())
                 });
             }
-            A::SearchFolderDraftChanged(value) => {
-                if let Some(SettingsPageData::Search(d)) = self.settings.data.as_mut() {
-                    d.folder_draft = value;
-                }
-            }
-            A::AddSearchFolder => {
-                let draft = match self.settings.data.as_ref() {
-                    Some(SettingsPageData::Search(d)) => d.folder_draft.trim().to_owned(),
-                    _ => String::new(),
-                };
-                if draft.is_empty() {
-                    return;
-                }
-                let mut folders = match self.settings.data.as_ref() {
-                    Some(SettingsPageData::Search(d)) => d.custom_folders.clone(),
-                    _ => Vec::new(),
-                };
-                if !folders.iter().any(|f| f == &draft) {
-                    folders.push(draft);
-                }
-                self.persist_search_folders(&folders);
-            }
-            A::RemoveSearchFolder(path) => {
-                let mut folders = match self.settings.data.as_ref() {
-                    Some(SettingsPageData::Search(d)) => d.custom_folders.clone(),
-                    _ => Vec::new(),
-                };
-                folders.retain(|folder| folder != &path);
-                self.persist_search_folders(&folders);
-            }
-            A::ChooseSearchFolder => {
-                let mut folders = match self.settings.data.as_ref() {
-                    Some(SettingsPageData::Search(d)) => d.custom_folders.clone(),
-                    _ => Vec::new(),
-                };
-                self.reload_after(SettingsPage::Search, move |services| {
-                    if let Some(path) = services.choose_folder()? {
-                        if !folders.iter().any(|f| f == &path) {
-                            folders.push(path);
-                        }
-                        services.set_setting(
-                            "global_search_custom_folders".into(),
-                            folders.join("\n"),
-                        )?;
-                    }
-                    Ok(())
-                });
-            }
-            A::BuildIndex => {
-                if let Some(SettingsPageData::Search(d)) = self.settings.data.as_mut() {
-                    d.busy = true;
-                }
-                let mut folders = self.search.custom_folders.clone();
-                if let Some(SettingsPageData::Search(d)) = self.settings.data.as_ref() {
-                    if !d.custom_folders.is_empty() {
-                        folders = d.custom_folders.clone();
-                    }
-                }
-                let current = self.window.active().path.clone();
-                let dirs = global_index_folders(&current, &folders);
-                let op_id = self.next_op();
-                self.ui_latest_op.insert(UiSlot::Settings, op_id);
-                let services = Arc::clone(&self.shared.services);
-                let sink = Arc::clone(&self.shared.sink);
-                let _ = thread::Builder::new()
-                    .name("finder-settings".into())
-                    .spawn(move || {
-                        let mut last = None;
-                        for folder in dirs {
-                            match services.index_directory(folder) {
-                                Ok(status) => last = Some(Ok(status)),
-                                Err(error) => {
-                                    last = Some(Err(error));
-                                    break;
-                                }
-                            }
-                        }
-                        let result = last.unwrap_or_else(|| services.search_status());
-                        sink.send(AppEvent::IndexUpdated { op_id, result });
-                    });
-            }
-            A::ClearIndex => self.settings.alert = Some(SettingsAlert::ClearIndex),
-            A::ClearIndexConfirmed => {
-                self.settings.alert = None;
-                if let Some(SettingsPageData::Search(d)) = self.settings.data.as_mut() {
-                    d.busy = true;
-                }
-                let op_id = self.next_op();
-                self.ui_latest_op.insert(UiSlot::Settings, op_id);
-                let services = Arc::clone(&self.shared.services);
-                let sink = Arc::clone(&self.shared.sink);
-                let _ = thread::Builder::new()
-                    .name("finder-settings".into())
-                    .spawn(move || {
-                        let result = services.clear_search_index();
-                        sink.send(AppEvent::SearchIndexCleared { op_id, result });
-                    });
-            }
-            A::ClearIndexCancelled => self.settings.alert = None,
             A::SetDefaultApp {
                 extension,
                 bundle_id,
@@ -1015,6 +1132,49 @@ impl FinderApp {
                     "https://github.com/LevantLaw/Finder-Rust".to_owned(),
                 ));
             }
+            A::OpenDataDir => {
+                if let Some(SettingsPageData::About(d)) = self.settings.data.as_ref() {
+                    if let Some(dir) = std::path::Path::new(&d.info.db_path)
+                        .parent()
+                        .map(|path| path.to_string_lossy().into_owned())
+                    {
+                        self.handle_system_action(SystemAction::Reveal(vec![dir]));
+                    }
+                }
+            }
+            A::ToggleAboutNotes => {
+                self.settings.about_notes_open = !self.settings.about_notes_open;
+            }
+            A::OpenWorkspace(page) => {
+                self.close_settings(ui);
+                self.open_workspace(page);
+            }
+            A::OpenToolsTab(tab) => {
+                self.close_settings(ui);
+                self.tools.tab = tab;
+                self.tools.selected_disk = None;
+                self.open_workspace(WorkspacePage::Tools);
+            }
+            A::CheckUpdate | A::RetryUpdate => self.spawn_update_check(true),
+            A::StartUpdateDownload => self.spawn_update_download(),
+            A::RestartToUpdateRequested => {
+                self.settings.alert = Some(SettingsAlert::RestartToUpdate);
+            }
+            A::RestartToUpdateConfirmed => {
+                self.settings.alert = None;
+                let path = self.settings.update.download_path.clone();
+                if let Some(path) = path {
+                    if let Err(error) = crate::updater::install_and_relaunch(&path) {
+                        self.settings.update.phase = UpdatePhase::Failed;
+                        self.settings.update.error = Some(error.message);
+                    } else {
+                        ui.quit();
+                    }
+                }
+            }
+            A::RestartToUpdateCancelled => {
+                self.settings.alert = None;
+            }
             A::Migration(action) => crate::migration_ui::handle_migration_action(self, action),
             A::HintsToggle(on) => self.write_setting("shortcut_hints_enabled", &on.to_string()),
             A::StartRecording(id) => {
@@ -1090,11 +1250,20 @@ impl FinderApp {
         let next = next_language(&self.language);
         self.language = next.to_owned();
         ui.set_language(next);
+        self.mark_all_panes_dirty();
         let _ = self
             .shared
             .services
             .set_setting("app_language".into(), next.to_owned());
     }
+}
+
+/// 当前 Unix 时间戳（秒）；用于记录上次自动检查更新的时间。
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 pub(super) fn color_scheme_str(scheme: ColorScheme) -> &'static str {
@@ -1349,7 +1518,14 @@ pub(super) fn build_page_data(services: &FinderServices, page: SettingsPage) -> 
             let view = default_manager_view(&status);
             d.manager_is_default = view.checked;
             d.manager_status_known = view.known;
+            d.manager_restart_pending = matches!(
+                view.hint,
+                Some(
+                    "settings.default_manager.pending" | "settings.default_manager.restore_pending"
+                )
+            );
             d.manager_message = crate::state::manager_status_text(&status, "");
+            d.permissions = crate::permissions::probe_all();
             if let Ok(raw) = services.database_storage_status() {
                 d.db_status = storage_status_text(&raw);
             }
@@ -1359,12 +1535,7 @@ pub(super) fn build_page_data(services: &FinderServices, page: SettingsPage) -> 
                 d.open_with_apps = parse_open_with_apps(&raw);
             }
         }
-        SettingsPageData::Search(d) => {
-            if let Ok(status) = services.search_status() {
-                d.scanning = status.scanning;
-                d.index_status = tr("p2.searchIndexed", &[status.indexed.to_string()]);
-            }
-        }
+        SettingsPageData::Search(_) => {}
         SettingsPageData::OpenWith(d) => {
             let extensions: Vec<String> = crate::state::COMMON_DEFAULT_APP_EXTENSIONS
                 .iter()

@@ -51,6 +51,8 @@ struct TaskState {
     failures: Vec<OpFailure>,
     completed_paths: Vec<String>,
     pairs: Vec<OpPair>,
+    files_done: u32,
+    files_total: u32,
 }
 
 impl TaskRuntime {
@@ -72,6 +74,8 @@ impl TaskRuntime {
             failures: state.failures.clone(),
             completed_paths: state.completed_paths.clone(),
             created_at_ms: self.created_at_ms,
+            files_done: state.files_done,
+            files_total: state.files_total,
         }
     }
 }
@@ -97,6 +101,12 @@ impl OperationControl for TaskControl<'_> {
                 .wait(state)
                 .unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    fn report_files(&self, done: u32, total: u32) {
+        let mut state = self.task.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.files_done = done;
+        state.files_total = total;
     }
 }
 
@@ -166,6 +176,8 @@ impl TaskRunner {
                     state = task.wake.wait(state).unwrap_or_else(|e| e.into_inner());
                 }
                 state.status = Some(TaskStatus::Running);
+                state.files_done = 0;
+                state.files_total = 0;
                 match state.pending.pop() {
                     Some(item) => item,
                     None => {
@@ -200,6 +212,8 @@ impl TaskRunner {
                     .delete_to_trash_with_control(std::slice::from_ref(&item.source), &control),
             };
             let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.files_done = 0;
+            state.files_total = 0;
             match result {
                 Ok(report) => {
                     let pairs = report.pairs.clone();

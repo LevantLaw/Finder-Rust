@@ -18,11 +18,8 @@ pub enum ChooseFolderPurpose {
     LocalSendReceiveDir,
     IncomingDir,
     SftpKey,
-    /// 设置通用页沙盒区块的「选择文件夹…」。
-    Sandbox,
-    /// 预留用途：未识别的用途在结果到达后只刷新沙盒状态。
+    /// 设置页初始位置选择。
     StartPath,
-    SearchFolder,
     DropFolderAccess,
     HomeAddFolder,
     DefaultStartPath,

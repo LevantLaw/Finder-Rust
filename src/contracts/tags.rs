@@ -27,6 +27,8 @@ pub struct FavoriteFolder {
 /// 标签、评级与嵌套收藏夹存储。
 pub trait TagStore: Send + Sync {
     fn list_tags(&self) -> Result<Vec<Tag>, AppError>;
+    /// 按使用情况排序的标签：用得最多的在前，次数相同则最近使用的在前。
+    fn list_tags_by_usage(&self) -> Result<Vec<Tag>, AppError>;
     fn create_tag(&self, name: &str, color: Option<String>) -> Result<Tag, AppError>;
     fn delete_tag(&self, id: &str) -> Result<(), AppError>;
     fn tags_for(&self, path: &str) -> Result<Vec<Tag>, AppError>;

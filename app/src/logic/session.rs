@@ -8,6 +8,7 @@
 //! 长度/切片语义：TS 的 `startsWith("/")`、字段名比较都按字符进行，Rust 的
 //! `starts_with('/')` 等价；未使用 UTF-16 长度做索引。
 
+use super::panes::PaneSizes;
 use super::path::History;
 use super::sort::{
     group_field_key, parse_group_field, parse_sort_field, parse_sort_priority, sort_field_key,
@@ -89,6 +90,8 @@ pub struct SessionSnapshot {
     pub panes: Option<Vec<String>>,
     pub active_pane: Option<usize>,
     pub sort: Option<SortSettings>,
+    /// 窗格网格里用户拖出来的列宽与列内行高；为空时用布局模板的默认权重。
+    pub pane_sizes: Option<PaneSizes>,
 }
 
 const PANE_LAYOUTS: &[&str] = &[
@@ -123,6 +126,7 @@ fn fallback_session(fallback_path: &str) -> SessionSnapshot {
         panes: None,
         active_pane: None,
         sort: None,
+        pane_sizes: None,
     }
 }
 
@@ -192,6 +196,7 @@ pub fn parse_session(raw: Option<&str>, fallback_path: &str) -> SessionSnapshot 
         panes: None,
         active_pane: None,
         sort: None,
+        pane_sizes: None,
     };
 
     if let Some(JsonValue::String(layout)) = get(&data, "layout") {
@@ -255,6 +260,51 @@ pub fn parse_session(raw: Option<&str>, fallback_path: &str) -> SessionSnapshot 
         }
     }
 
+    if let Some(JsonValue::Object(sizes)) = get(&data, "paneSizes") {
+        let columns = match get(sizes, "columns") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    JsonValue::Number(n) if n.is_finite() && *n > 0.0 => Some(*n as f32),
+                    _ => None,
+                })
+                .collect::<Option<Vec<f32>>>(),
+            _ => None,
+        };
+        let rows = match get(sizes, "rows") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    JsonValue::Array(row) => row
+                        .iter()
+                        .map(|value| match value {
+                            JsonValue::Number(n) if n.is_finite() && *n > 0.0 => Some(*n as f32),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<f32>>>(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<Vec<f32>>>>(),
+            _ => None,
+        };
+        let layout = match get(sizes, "layout") {
+            Some(JsonValue::String(name)) => super::panes::PaneLayout::from_str(name),
+            _ => session
+                .layout
+                .as_deref()
+                .and_then(super::panes::PaneLayout::from_str),
+        };
+        if let (Some(columns), Some(rows)) = (columns, rows) {
+            if !columns.is_empty() {
+                session.pane_sizes = Some(PaneSizes {
+                    layout,
+                    columns,
+                    rows,
+                });
+            }
+        }
+    }
+
     session
 }
 
@@ -311,6 +361,43 @@ pub fn serialize_session(session: &SessionSnapshot) -> String {
             "activePane".to_string(),
             JsonValue::Number(active_pane as f64),
         ));
+    }
+    if let Some(sizes) = &session.pane_sizes {
+        let mut size_fields = vec![
+            (
+                "columns".to_string(),
+                JsonValue::Array(
+                    sizes
+                        .columns
+                        .iter()
+                        .map(|size| JsonValue::Number(*size as f64))
+                        .collect(),
+                ),
+            ),
+            (
+                "rows".to_string(),
+                JsonValue::Array(
+                    sizes
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            JsonValue::Array(
+                                row.iter()
+                                    .map(|size| JsonValue::Number(*size as f64))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                ),
+            ),
+        ];
+        if let Some(layout) = sizes.layout {
+            size_fields.push((
+                "layout".to_string(),
+                JsonValue::String(layout.as_str().to_string()),
+            ));
+        }
+        fields.push(("paneSizes".to_string(), JsonValue::Object(size_fields)));
     }
     if let Some(sort) = &session.sort {
         fields.push((
@@ -833,6 +920,7 @@ mod tests {
             panes: None,
             active_pane: None,
             sort: None,
+            pane_sizes: None,
         }
     }
 
@@ -893,6 +981,7 @@ mod tests {
             panes: None,
             active_pane: None,
             sort: None,
+            pane_sizes: None,
         };
         assert_eq!(
             parse_session(Some(&serialize_session(&session)), "/Users"),
@@ -914,6 +1003,7 @@ mod tests {
             panes: Some(vec!["/a".to_string(), "/b".to_string()]),
             active_pane: Some(1),
             sort: None,
+            pane_sizes: None,
         };
         assert_eq!(
             parse_session(Some(&serialize_session(&session)), "/Users"),
@@ -962,6 +1052,7 @@ mod tests {
                 sort_priority: SortPriority::Files,
                 group_field: GroupField::Size,
             }),
+            pane_sizes: None,
         };
         assert_eq!(
             parse_session(Some(&serialize_session(&session)), "/Users"),
@@ -997,6 +1088,7 @@ mod tests {
             panes: None,
             active_pane: None,
             sort: None,
+            pane_sizes: None,
         };
         assert_eq!(session, expected);
     }

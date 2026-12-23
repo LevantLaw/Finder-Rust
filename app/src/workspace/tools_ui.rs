@@ -6,6 +6,7 @@
 use cpui::Ui;
 
 use crate::i18n::{tr, tr0};
+use crate::icons::glyph_for;
 use crate::logic::format::format_size;
 use crate::state::{plugin_command_title, ToolsAction, ToolsState, ToolsTab};
 
@@ -50,39 +51,142 @@ fn render_disks(ui: &mut Ui<'_>, tools: &ToolsState, actions: &mut Vec<ToolsActi
         ui.text(tr0("disk.empty")).text_sm().muted();
         return;
     }
-    for disk in &tools.disks {
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.column().gap(2).children(|ui| {
-                ui.row().gap(6).items_center().children(|ui| {
-                    ui.text(disk.name.clone()).font_bold();
-                    if disk.is_external {
-                        ui.text(tr0("p2.tools.external")).text_sm().muted();
-                    }
-                    if disk.is_read_only {
-                        ui.text(tr0("disk.read-only")).text_sm().muted();
-                    }
-                });
-                ui.text(disk.path.clone()).text_sm().muted().truncate();
-                ui.text(tr(
-                    "p2.tools.diskUsage",
-                    &[
-                        format_size(disk.total_bytes as f64),
-                        format!("{:.0}", disk.used_percent),
-                        format_size(disk.free_bytes as f64),
-                    ],
-                ))
-                .text_sm()
-                .muted();
-            });
-            ui.spacer();
-            ui.row().w(120.0).children(|ui| {
-                ui.progress(disk.used_percent / 100.0);
-            });
-            if disk.can_eject && ui.button(tr0("disk.eject")).small().ghost().clicked() {
-                actions.push(ToolsAction::Eject(disk.path.clone()));
-            }
-        });
+    // 有选中卷时显示详情，否则显示概览列表。
+    if let Some(path) = &tools.selected_disk {
+        if let Some(disk) = tools.disks.iter().find(|disk| &disk.path == path) {
+            render_disk_detail(ui, disk, actions);
+            return;
+        }
     }
+    render_disk_overview(ui, tools, actions);
+}
+
+/// 概览：每个卷一行，名称、占用进度条与「可用 / 共」；点击进入详情。
+fn render_disk_overview(ui: &mut Ui<'_>, tools: &ToolsState, actions: &mut Vec<ToolsAction>) {
+    for disk in &tools.disks {
+        let theme = ui.theme();
+        let (_, resp) = ui
+            .row()
+            .w_fill()
+            .px(12)
+            .py(10)
+            .gap(12)
+            .items_center()
+            .rounded_md()
+            .hover(|style| style.bg(theme.muted))
+            .children_with_response(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        ui.text(disk.name.clone()).font_bold();
+                        if disk.is_external {
+                            ui.text(tr0("disk.external")).text_sm().muted();
+                        }
+                        if disk.is_disk_image {
+                            ui.text(tr0("disk.image")).text_sm().muted();
+                        }
+                        if disk.is_read_only {
+                            ui.text(tr0("disk.read-only")).text_sm().muted();
+                        }
+                    });
+                    ui.text(tr(
+                        "disk.available.of",
+                        &[
+                            format_size(disk.free_bytes as f64),
+                            format_size(disk.total_bytes as f64),
+                        ],
+                    ))
+                    .text_sm()
+                    .muted();
+                });
+                ui.row().w(140.0).children(|ui| {
+                    ui.progress(disk.used_percent / 100.0);
+                });
+            });
+        if resp.clicked() {
+            actions.push(ToolsAction::SelectDisk(disk.path.clone()));
+        }
+        // 推出按钮放在行下方右侧，避免与「点击进入详情」抢同一片点击区。
+        if disk.can_eject {
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button(tr0("disk.eject")).small().ghost().clicked() {
+                    actions.push(ToolsAction::Eject(disk.path.clone()));
+                }
+            });
+        }
+        ui.separator();
+    }
+    ui.text(tr0("disk.apfs-shared")).text_sm().muted();
+}
+
+/// 详情：单卷的总容量/可用/空闲、进度条与技术信息；顶部可返回列表。
+fn render_disk_detail(ui: &mut Ui<'_>, disk: &contracts::DiskInfo, actions: &mut Vec<ToolsAction>) {
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let back_icon = glyph_for(ui, "back", ui.theme().font_size_sm + 2.0);
+        let button = ui.button(tr0("disk.back")).small().ghost().icon(back_icon);
+        if button.clicked() {
+            actions.push(ToolsAction::BackToDisks);
+        }
+    });
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.heading(disk.name.clone());
+        if disk.is_external {
+            ui.text(tr0("disk.external")).text_sm().muted();
+        }
+        if disk.is_disk_image {
+            ui.text(tr0("disk.image")).text_sm().muted();
+        }
+        ui.spacer();
+        if disk.can_eject && ui.button(tr0("disk.eject")).small().ghost().clicked() {
+            actions.push(ToolsAction::Eject(disk.path.clone()));
+        }
+    });
+    ui.row().w_fill().children(|ui| {
+        ui.progress(disk.used_percent / 100.0);
+    });
+    field(ui, tr0("disk.total"), &format_size(disk.total_bytes as f64));
+    field(
+        ui,
+        tr0("disk.available"),
+        &format_size(disk.free_bytes as f64),
+    );
+    field(
+        ui,
+        tr0("disk.access"),
+        &tr0(if disk.is_read_only {
+            "disk.read-only"
+        } else {
+            "disk.read-write"
+        }),
+    );
+    field(
+        ui,
+        tr0("disk.connection"),
+        &tr0(if disk.is_external {
+            "disk.external"
+        } else {
+            "disk.internal"
+        }),
+    );
+    field(ui, tr0("disk.mount-path"), &disk.path);
+    if let Some(format) = &disk.format {
+        field(ui, tr0("disk.format"), format);
+    }
+    if let Some(device) = &disk.device_identifier {
+        field(ui, tr0("disk.device"), device);
+    }
+    if let Some(uuid) = &disk.volume_uuid {
+        field(ui, tr0("disk.uuid"), uuid);
+    }
+    // APFS 卷的可用空间与容器内其他卷共享，不能跨卷相加——先说明再给数。
+    ui.text(tr0("disk.apfs-shared")).text_sm().muted();
+}
+
+/// 详情里的一行「标签 + 值」。
+fn field(ui: &mut Ui<'_>, label: String, value: &str) {
+    ui.row().w_fill().py(4).gap(12).children(|ui| {
+        ui.text(label).text_sm().muted().w(140.0);
+        ui.text(value).text_sm().selectable();
+    });
 }
 
 fn render_photos(ui: &mut Ui<'_>, tools: &mut ToolsState, actions: &mut Vec<ToolsAction>) {

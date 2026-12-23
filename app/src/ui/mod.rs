@@ -16,8 +16,7 @@ use contracts::{
     TaskKind, TaskSnapshot, TaskStatus, ThemeSettings,
 };
 use cpui::{
-    Align, App, AppControl, Appearance, Key, KeyCode, Options, Response, Shortcut, Side, Sizing,
-    Ui, Window,
+    Align, App, AppControl, Appearance, Key, KeyCode, Options, Response, Shortcut, Side, Ui, Window,
 };
 
 use crate::i18n::{self, next_language, tr, tr0};
@@ -39,16 +38,14 @@ use crate::logic::home_scripts::{
 use crate::logic::mindmap_layout as mm_layout;
 use crate::logic::omnibox::add_recent;
 use crate::logic::panes::{
-    pane_layout_def, pane_pool_index, plan_layout_change, PaneLayout, PaneSlot,
+    pane_layout_def, pane_pool_index, plan_layout_change, PaneLayout, PaneSizes, PaneSlot,
 };
 use crate::logic::path::{
     breadcrumb_segments, can_go_back, can_go_forward, current_entry, display_path, expand_tilde,
-    go_back, go_forward, normalize_path, parent_path, push_history, real_path, EMPTY_HISTORY,
-    HOME_PATH, TRASH_PATH,
+    go_back, go_forward, is_tag_path, normalize_path, parent_path, push_history, real_path,
+    tag_id_from_path, tag_path, EMPTY_HISTORY, HOME_PATH, TRASH_PATH,
 };
-use crate::logic::search_model::{
-    global_index_folders, is_blank_query, move_active, parent_directory, SearchScope,
-};
+use crate::logic::search_model::{is_blank_query, move_active, parent_directory};
 use crate::logic::selection::{move_selection_index, page_step};
 use crate::logic::session::{
     merge_directory_prefs, parse_directory_prefs, parse_session, serialize_session, DirectoryPrefs,
@@ -77,11 +74,11 @@ use crate::state::{
     DragPaths, EventSink, FileAction, FileClipboard, HomeAction, HomeData, HomeState, InfoState,
     LocalSendActionKind, ManagerOutcome, MigrationAction, MigrationState, NetworkAction,
     NetworkState, NetworkTab, OmniboxState, OpKind, OpSlot, PaneAction, PaneState, PanelMode,
-    PreviewState, PreviewTarget, RoutedEvent, SandboxAction, SandboxState, SearchAction,
-    SearchState, SelectMode, SettingsAction, SettingsAlert, SettingsPage, SettingsPageData,
-    SettingsState, SftpEdit, SharedState, ShortcutConflict, ShortcutOp, SidePanelState,
-    SystemAction, SystemOpenKind, TaskActionKind, ToolsAction, ToolsState, ToolsTab, UiSlot,
-    ViewEntry, WindowContext, WindowSink, WindowState, INCOMING_POLL_INTERVAL,
+    PreviewState, PreviewTarget, RoutedEvent, SearchAction, SearchState, SelectMode,
+    SettingsAction, SettingsAlert, SettingsPage, SettingsPageData, SettingsState, SftpEdit,
+    SharedState, ShortcutConflict, ShortcutOp, SidePanelState, SystemAction, SystemOpenKind,
+    TaskActionKind, ToolsAction, ToolsState, ToolsTab, UiSlot, UpdatePhase, ViewEntry,
+    WindowContext, WindowSink, WindowState, INCOMING_POLL_INTERVAL,
 };
 use crate::theme::{self, appearance_from, scheme_from};
 use crate::views::{self, ViewCtx, ViewExtras};
@@ -100,13 +97,43 @@ const BUILTIN_REVEAL_IN_FINDER: &str = "fkfinder.builtin.reveal-in-finder";
 const BUILTIN_OPEN_IN_TERMINAL: &str = "fkfinder.builtin.open-in-terminal";
 
 fn is_builtin_open_with(bundle_id: &str) -> bool {
-    bundle_id == BUILTIN_REVEAL_IN_FINDER || bundle_id == BUILTIN_OPEN_IN_TERMINAL
+    bundle_id == BUILTIN_REVEAL_IN_FINDER
+        || bundle_id == BUILTIN_OPEN_IN_TERMINAL
+        || info::is_system_open_with(bundle_id)
 }
 
-/// 侧栏常用位置行拖拽重排时携带的 token（内置项 id 或 `pin:<path>`）。
+/// 「打开方式」菜单项的动作：按住 Option 且扩展名可设默认时，改成打开并设为默认。
+fn open_with_action(
+    paths: Vec<String>,
+    bundle_id: String,
+    extension: Option<&str>,
+    always: bool,
+) -> PaneAction {
+    if info::is_finder_bundle(&bundle_id) {
+        return PaneAction::RevealInFinder { paths };
+    }
+    if info::is_terminal_bundle(&bundle_id) {
+        if let Some(path) = paths.first().cloned() {
+            return PaneAction::OpenInTerminal { path };
+        }
+    }
+    match extension.filter(|_| always) {
+        Some(extension) => PaneAction::OpenWithAlways {
+            paths,
+            bundle_id,
+            extension: extension.to_owned(),
+        },
+        None => PaneAction::OpenWith { paths, bundle_id },
+    }
+}
+
+/// 侧栏常用位置行拖拽重排时携带的 token（内置项 id 或 `pin:<path>`），
+/// 外加拖动幽灵要显示的图标与名称。
 #[derive(Clone, Debug)]
 pub struct FavoriteDrag {
     pub token: String,
+    pub label: String,
+    pub icon: String,
 }
 
 pub struct FinderApp {
@@ -130,6 +157,8 @@ pub struct FinderApp {
     appearance: Appearance,
     /// 界面字体大小（像素）。
     ui_font_size: u32,
+    /// 窗格文件名字号（像素）。
+    pane_font_size: u32,
     /// 图标名称大小（像素）。
     icon_label_size: u32,
     font_family: String,
@@ -153,6 +182,8 @@ pub struct FinderApp {
     next_disk_refresh_at: Duration,
     /// 正在运行的容器运行时，侧栏「挂载」分组的动态条目。
     container_mounts: Vec<crate::logic::sidebar::ContainerMount>,
+    /// 是否探测宿主机上运行的容器运行时；测试构造关闭，避免依赖本机进程。
+    container_mounts_enabled: bool,
     latest_op: std::collections::HashMap<OpSlot, u64>,
     pending_toasts: Vec<PendingToast>,
     /// 对话框占用时到达的粘贴冲突检查结果，等对话框关闭后依次处理。
@@ -176,6 +207,8 @@ pub struct FinderApp {
     search_request_seq: u64,
     search_dialog_open: bool,
     settings_dialog_open: bool,
+    /// 上一帧窗口是否有焦点；从「无」回到「有」时重读系统权限。
+    window_was_focused: bool,
     /// 快捷键映射缓存变化后，下一帧需要推给 `ui.set_keymap`。
     keymap_dirty: bool,
     /// 字号回滚后，下一帧需要按当前字号重推主题。
@@ -184,6 +217,8 @@ pub struct FinderApp {
     pending_appearance: Option<Appearance>,
     /// 当前是否处于全屏（CPUI 只提供设置、不提供读取，自己记一份用于切换）。
     fullscreen: bool,
+    /// 通知（toast）的时长与类目开关，随 `settings_version` 刷新。
+    toast_settings: crate::logic::notify::ToastSettings,
     /// 会话快照防抖写回到期时间（`last_elapsed` 口径）；None 表示没有待写。
     next_session_save_at: Option<Duration>,
     /// 最近一次触发防抖的原因是否已排定后台写回（避免重复起线程）。
@@ -258,10 +293,6 @@ pub struct FinderApp {
     tools_loaded: bool,
     /// 迁移区块状态（设置关于页调用）。
     migration: MigrationState,
-    /// 沙盒目录授权状态；启动时读一次，之后每次选择、撤销、重试都刷新。
-    sandbox: SandboxState,
-    /// 是否已发起启动时的沙盒状态读取。
-    sandbox_loaded: bool,
     /// 启动时读一次的桥接能力；`None` 表示还没读回来。
     bridge_status: Option<contracts::BridgeStatus>,
     /// 是否已发起启动时的桥接能力读取。
@@ -274,6 +305,8 @@ pub struct FinderApp {
     sidebar_favorites_order: Vec<String>,
     /// 侧栏云盘目录缓存（路径、显示名）；启动与低频刷新时探测，避免每帧 `is_dir()`。
     sidebar_clouds: Vec<(String, String)>,
+    /// 云盘根目录内指向真实目录的符号链接：`(解析后的目标, 侧栏云盘项路径)`。
+    sidebar_cloud_aliases: Vec<(String, String)>,
     sidebar_cache_version: Option<u64>,
     /// 拖宽后待写回的宽度与防抖到期时间。
     sidebar_width_pending: Option<i32>,
@@ -323,6 +356,9 @@ struct PendingToast {
     key: String,
     undo: bool,
     danger: bool,
+    /// 危险操作（删除、移动、剪切式粘贴）：撤销按钮用红色，且不自动关闭。
+    destructive: bool,
+    category: crate::logic::notify::ToastCategory,
 }
 
 /// 后台冲突检查完成、等待界面处理的数据。
@@ -336,7 +372,11 @@ struct ConflictCheck {
 
 impl FinderApp {
     pub fn new() -> Self {
-        Self::with_language(None)
+        let mut app = Self::with_language(None);
+        app.container_mounts_enabled = true;
+        // 首帧就拿到容器挂载，避免磁盘先返回时容器卷短暂出现在「磁盘」组。
+        app.container_mounts = crate::logic::sidebar::detect_container_mounts();
+        app
     }
 
     /// 处理系统（如 macOS「在 Finder 中打开」/ LaunchServices）或命令行传入的外部路径。
@@ -400,8 +440,9 @@ impl FinderApp {
                 .map(|theme| theme.color_scheme)
                 .unwrap_or(ColorScheme::System),
         );
-        let (ui_font_size, icon_label_size) = theme::read_font_sizes(services.settings.as_ref());
+        let font_sizes = theme::read_font_sizes(services.settings.as_ref());
         let thumbnail_settings = images::read_thumbnail_settings(services.settings.as_ref());
+        let toast_settings = crate::logic::notify::read_settings(services.settings.as_ref());
         let settings_version = services.settings_version();
         let font_family = services
             .get_setting("font_family".into())
@@ -422,8 +463,9 @@ impl FinderApp {
             hide_on_close: HashSet::new(),
             scratch_owner: Some(Window::MAIN),
             appearance,
-            ui_font_size,
-            icon_label_size,
+            ui_font_size: font_sizes.ui,
+            pane_font_size: font_sizes.pane,
+            icon_label_size: font_sizes.icon_label,
             font_family,
             language,
             images: ImageCache::new(images::MAX_CACHE_BYTES),
@@ -443,6 +485,7 @@ impl FinderApp {
             last_elapsed: Duration::ZERO,
             next_disk_refresh_at: Duration::from_secs(2),
             container_mounts: Vec::new(),
+            container_mounts_enabled: false,
             latest_op: std::collections::HashMap::new(),
             pending_toasts: Vec::new(),
             pending_conflicts: std::collections::VecDeque::new(),
@@ -461,10 +504,12 @@ impl FinderApp {
             search_request_seq: 0,
             search_dialog_open: false,
             settings_dialog_open: false,
+            window_was_focused: false,
             keymap_dirty: false,
             themes_dirty: false,
             pending_appearance: None,
             fullscreen: false,
+            toast_settings,
             next_session_save_at: None,
             session_save_spawned: false,
             directory_prefs_loaded: false,
@@ -504,8 +549,6 @@ impl FinderApp {
             tools: ToolsState::default(),
             tools_loaded: false,
             migration: MigrationState::default(),
-            sandbox: SandboxState::default(),
-            sandbox_loaded: false,
             bridge_status: None,
             bridge_loaded: false,
             sidebar_prefs: SidebarPrefs::default(),
@@ -513,6 +556,7 @@ impl FinderApp {
             sidebar_hidden: HashMap::new(),
             sidebar_favorites_order: Vec::new(),
             sidebar_clouds: Vec::new(),
+            sidebar_cloud_aliases: Vec::new(),
             sidebar_cache_version: None,
             sidebar_width_pending: None,
             sidebar_width_due: None,
@@ -573,6 +617,8 @@ impl FinderApp {
         }
         // 云盘目录只探测这一次，之后随低频刷新更新，渲染不再每帧 `is_dir()`。
         app.probe_sidebar_clouds();
+        // 启动时自动检查一次更新；结果异步到达，失败只写进关于页，不打扰主界面。
+        app.maybe_auto_check_update();
         app
     }
 
@@ -630,6 +676,11 @@ impl FinderApp {
 
     pub fn layout(&self) -> PaneLayout {
         self.window.layout
+    }
+
+    /// 测试访问器：窗格网格的列宽与列内行高（像素）。
+    pub fn pane_sizes(&self) -> &PaneSizes {
+        &self.window.pane_sizes
     }
 
     pub fn active_pool(&self) -> usize {
@@ -922,6 +973,8 @@ impl App for FinderApp {
             self.settings_version = version;
             self.thumbnail_settings =
                 images::read_thumbnail_settings(self.shared.services.settings.as_ref());
+            self.toast_settings =
+                crate::logic::notify::read_settings(self.shared.services.settings.as_ref());
             self.refresh_tools_ai_enabled();
         }
         self.pump();
@@ -934,7 +987,6 @@ impl App for FinderApp {
             self.load_directory_prefs(pool);
         }
         self.maybe_load_home();
-        self.maybe_load_sandbox();
         self.maybe_load_bridge_status();
         self.maybe_run_home_search(ui);
         self.maybe_load_delivery();
@@ -945,12 +997,11 @@ impl App for FinderApp {
         // 磁盘列表/挂载列表可能在任意帧更新：补齐新路径的原生图标（已缓存的不重复读取）。
         self.sync_volume_icons();
         // 挂载是动态的：定时重扫磁盘与容器运行时，让 dmg/iso 和 Docker 类应用出现或退出后
-        // 侧栏「挂载」分组自动出现、更新或消失。`detect_container_mounts` 会 fork `pgrep`，
-        // 移到后台线程执行，结果经事件回传，主线程不再同步阻塞。
+        // 侧栏「挂载」分组自动出现、更新或消失。容器探测与磁盘列表在同一后台线程里成对发送，
+        // 保证侧栏拿到磁盘时容器挂载已经就位。
         if self.last_elapsed >= self.next_disk_refresh_at {
             self.next_disk_refresh_at = self.last_elapsed + Duration::from_secs(5);
             self.spawn_disk_load();
-            self.spawn_container_mounts_load();
             self.probe_sidebar_clouds();
         }
         self.maybe_parse_mount(ui);
@@ -1028,22 +1079,36 @@ impl App for FinderApp {
         self.render_dialogs(ui);
         self.render_search_overlay(ui);
         self.render_settings(ui);
+        self.render_drag_preview(ui);
         if let Some(due) = self.repaint_due.take() {
             ui.request_repaint_after(due.saturating_sub(ui.elapsed()));
         }
         // 同帧到达的多条提示一起交给 cpui 堆叠，不再关掉前一条可撤销提示。
+        // 类目被关掉的直接丢弃；危险操作的可撤销提示常驻，普通提示按设置时长。
         for pending in self.pending_toasts.drain(..) {
-            let toast = ui.toast(&pending.text).key(pending.key);
-            let toast = if pending.danger {
-                toast.danger()
-            } else {
-                toast
-            };
-            if pending.undo {
-                let _ = toast.action(tr0("tasks.literal.015"), Command::Undo);
-            } else {
-                drop(toast);
+            if !self.toast_settings.enabled(pending.category) {
+                continue;
             }
+            let mut toast = ui.toast(&pending.text).key(pending.key);
+            if pending.danger {
+                toast = toast.danger();
+            }
+            if pending.undo {
+                let tone = if pending.destructive {
+                    cpui::Tone::Danger
+                } else {
+                    cpui::Tone::Accent
+                };
+                toast = toast
+                    .action_tone(tone)
+                    .action(tr0("tasks.literal.015"), Command::Undo);
+            }
+            if pending.destructive {
+                toast = toast.persistent();
+            } else if let Some(duration) = self.toast_settings.duration {
+                toast = toast.duration(duration);
+            }
+            drop(toast);
         }
         ui.set_title(self.window_title());
     }
@@ -1095,7 +1160,10 @@ pub struct WindowUpdateActions {
 
 // ---------- 设置页数据构造（后台线程调用） ----------
 
+mod app_icons;
+mod app_picker;
 mod chrome;
+mod drag;
 mod files;
 mod home;
 mod navigate;
@@ -1112,6 +1180,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use app_picker::{compact_menu_theme, open_with_picker, PickedApp, PICKER_WIDTH};
 #[allow(unused_imports)] // 供子模块通过 `use super::*` 使用
 use chrome::*;
 #[allow(unused_imports)] // 供子模块通过 `use super::*` 使用

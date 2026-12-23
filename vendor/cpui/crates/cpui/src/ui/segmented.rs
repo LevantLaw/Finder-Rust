@@ -5,13 +5,20 @@ use std::fmt::Display;
 use std::ops::Range;
 
 use super::collapsible::REVEAL;
-use super::tabs::{card, slide};
+use super::tabs::slide;
 use super::toggle::INSET;
 use super::{Element, IconSource, Kind, Response, Size, Ui, Widget};
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::KeySet;
 use crate::style::Style;
+use crate::theme::Theme;
+
+const SELECTED_ALPHA: f32 = 0.16;
+
+fn selected_card(t: &Theme) -> Style {
+    Style::default().bg(t.accent.alpha(SELECTED_ALPHA)).rounded(t.radius_sm)
+}
 
 /// What a control knows of its segments, kept from pass to pass: their order for the arrow keys,
 /// and the selected one for its Tab stop and its card.
@@ -272,7 +279,11 @@ impl<'a, V: PartialEq> Segmented<'_, 'a, V> {
         ui.ctx.widgets.push((id, node));
         let at = segments.was_selected.and_then(|item| slide(ui, id, item, INSET, 0.0));
         if let Some((x, w, h)) = at {
-            ui.leaf(card(&t).w(w).h(h).offset(x, 0), (0.0, 0.0), Content::Box);
+            ui.leaf(
+                selected_card(&t).w(w).h(h).offset(x, 0),
+                (0.0, 0.0),
+                Content::Box,
+            );
         }
         let items = ui.ctx.access.len();
         // Each segment keeps the gap before it, so that one hiding takes its gap along.
@@ -529,7 +540,7 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
         }
         // Until the card slides, before the first layout, the chosen segment draws it itself.
         if !slides && on > 0.0 {
-            style = style.bg(t.surface.alpha(on)).shadow(4, 1, t.shadow.alpha(t.shadow.a * on));
+            style = style.bg(t.accent.alpha(SELECTED_ALPHA * on));
         }
         let node = ui.open(style, Content::Box);
         if selected {

@@ -445,6 +445,7 @@ impl<'a> Ui<'a> {
             trigger: *trigger,
             side: Side::Bottom,
             align: Align::Start,
+            min_width: MENU_MIN_WIDTH,
         }
     }
 
@@ -1458,6 +1459,7 @@ pub struct DropdownMenu<'u, 'a> {
     trigger: Response,
     side: Side,
     align: Align,
+    min_width: f32,
 }
 
 impl<'a> DropdownMenu<'_, 'a> {
@@ -1499,6 +1501,12 @@ impl<'a> DropdownMenu<'_, 'a> {
         self
     }
 
+    /// The least width of the panel; 192 by default.
+    pub fn min_width(mut self, width: impl crate::style::Length) -> Self {
+        self.min_width = width.px();
+        self
+    }
+
     /// Declares the items with `f` while open.
     ///
     /// Returns the result of `f`, or `None` when closed. Once closed, it fades out: `f` still
@@ -1534,7 +1542,8 @@ impl<'a> DropdownMenu<'_, 'a> {
             align: self.align,
         }
         .following(id);
-        let style = |s: Style| s.min_w(MENU_MIN_WIDTH).opacity(shown);
+        let min_width = self.min_width;
+        let style = |s: Style| s.min_w(min_width).opacity(shown);
         let (result, outcome) = ui.inert_unless(open, |ui| {
             ui.menu_panel(place, style, accesskit::Role::Menu, f)
         });

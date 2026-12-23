@@ -1,15 +1,15 @@
-//! 搜索浮层：查询输入、范围切换、过滤选项、分组结果与高亮、键盘/鼠标交互。
+//! 搜索浮层：查询输入、过滤选项、分组结果与高亮、键盘/鼠标交互。
 //!
 //! 渲染只往 `SearchAction` 里记录请求，不直接改应用状态；纯转换与高亮切分是独立函数，
 //! 有自己的单元测试。
 
 use cpui::{Key, Sizing, Ui};
 
-use crate::i18n::{tr, tr0};
+use crate::i18n::tr0;
 use crate::icons::glyph_for;
 use crate::logic::search_model::{
-    clamp_active, group_hits_by_directory, highlight_ranges, is_blank_query, parse_custom_folders,
-    SearchHit, SearchOptions, SearchQuery, SearchScope,
+    clamp_active, group_hits_by_directory, highlight_ranges, is_blank_query, SearchHit,
+    SearchOptions, SearchQuery,
 };
 use crate::state::{SearchAction, SearchState};
 
@@ -24,16 +24,15 @@ pub fn options_to_contract(options: &SearchOptions) -> contracts::SearchOptions 
     }
 }
 
-/// 构造发给服务层的搜索请求：当前范围带根目录，全局范围为 `None`。
+/// 构造发给服务层的搜索请求：范围固定为当前目录。
 pub fn build_request(
-    scope: SearchScope,
     current_path: &str,
     query: &str,
     options: &SearchOptions,
 ) -> contracts::SearchRequest {
     contracts::SearchRequest {
         query: crate::logic::search_model::normalize_query(query),
-        root: scope.root(current_path).map(str::to_owned),
+        root: Some(current_path.to_owned()),
         limit: Some(500),
         options: Some(options_to_contract(options)),
     }
@@ -46,22 +45,6 @@ pub fn hits_from_contract(hits: Vec<contracts::SearchHit>) -> Vec<SearchHit> {
             path: hit.path,
             name: hit.name,
             snippet: hit.snippet,
-        })
-        .collect()
-}
-
-/// 清理自定义全局搜索目录：丢弃遗留的旧默认应用目录，其余按 `parse_custom_folders` 规则解析。
-pub fn clean_custom_folders(raw: Option<&str>) -> Vec<String> {
-    let Some(raw) = raw else {
-        return Vec::new();
-    };
-    parse_custom_folders(raw)
-        .into_iter()
-        .filter(|folder| {
-            !matches!(
-                folder.as_str(),
-                "/Applications" | "/System/Applications" | "~/Applications" | "/Applications/"
-            )
         })
         .collect()
 }
@@ -132,24 +115,6 @@ fn build_rows<'a>(groups: &'a [crate::logic::search_model::ResultGroup]) -> Vec<
     rows
 }
 
-/// 浮层右侧预览列的固定尺寸（对话框总宽 512，预览列与列表并排）。
-const PREVIEW_COLUMN_WIDTH: f32 = 200.0;
-const PREVIEW_COLUMN_HEIGHT: f32 = 340.0;
-
-/// 索引状态一行文字：`{n} files indexed · root1, root2 · Scanning…`。
-fn status_line(status: &contracts::SearchStatus) -> String {
-    let mut line = tr("p2.searchIndexed", &[status.indexed.to_string()]);
-    if !status.roots.is_empty() {
-        line.push_str(" · ");
-        line.push_str(&status.roots.join(", "));
-    }
-    if status.scanning {
-        line.push_str(" · ");
-        line.push_str(&tr0("search.scanning"));
-    }
-    line
-}
-
 /// 结果列表（或空查询提示、空结果占位）；动作追加到 `actions`。
 fn render_results(ui: &mut Ui<'_>, state: &SearchState, actions: &mut Vec<SearchAction>) {
     if is_blank_query(&state.query) {
@@ -181,7 +146,8 @@ fn render_results(ui: &mut Ui<'_>, state: &SearchState, actions: &mut Vec<Search
     let list = ui
         .list(rows.len())
         .row_height(44.0)
-        .h(PREVIEW_COLUMN_HEIGHT)
+        .w(Sizing::FILL)
+        .h_fill()
         .show(|ui, row| match &rows[row] {
             Row::Header { label, directory } => {
                 ui.row()
@@ -254,13 +220,14 @@ fn render_results(ui: &mut Ui<'_>, state: &SearchState, actions: &mut Vec<Search
 }
 
 /// 渲染一次搜索浮层，返回记录到的动作；`focus_pending` 在聚焦输入框后清掉。
-/// 右侧预览列直接调用 `preview`（应用层的 `render_preview_panel`），与结果列表并排。
+///
+/// 布局自上而下：独占一行的输入框、关闭按钮、更多结果提示与错误、可展开的「筛选」区，
+/// 最后是占满剩余空间的结果列表。
 pub fn render(
     ui: &mut Ui<'_>,
     key: &'static str,
     state: &mut SearchState,
     focus_pending: &mut bool,
-    preview: &mut dyn FnMut(&mut Ui<'_>),
 ) -> Vec<SearchAction> {
     let mut actions: Vec<SearchAction> = Vec::new();
     ui.dialog(key).title(tr0("search.title")).children(|ui| {
@@ -274,42 +241,23 @@ pub fn render(
         if ui.take_key(Key::Enter) {
             actions.push(SearchAction::Activate);
         }
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            let resp = ui
-                .text_input(&mut state.query)
-                .placeholder(tr0("search.placeholder"))
-                .autofocus()
-                .response();
-            if *focus_pending {
-                ui.focus(&resp);
-                if resp.focused() {
-                    *focus_pending = false;
-                }
+        let resp = ui
+            .text_input(&mut state.query)
+            .placeholder(tr0("search.placeholder"))
+            .autofocus()
+            .w_fill()
+            .response();
+        if *focus_pending {
+            ui.focus(&resp);
+            if resp.focused() {
+                *focus_pending = false;
             }
-            if resp.changed() {
-                actions.push(SearchAction::QueryChanged);
-            }
-        });
+        }
+        if resp.changed() {
+            actions.push(SearchAction::QueryChanged);
+        }
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let changed = ui.segmented(&mut state.scope).small().children(|group| {
-                group.item(SearchScope::Current, tr0("search.scope.current"));
-                group.item(SearchScope::Global, tr0("search.scope.global"));
-            });
-            if changed {
-                actions.push(SearchAction::ScopeChanged);
-            }
             ui.spacer();
-            if state.indexing {
-                ui.spinner();
-            }
-            if ui
-                .button(tr0("search.index"))
-                .small()
-                .disabled(state.indexing)
-                .clicked()
-            {
-                actions.push(SearchAction::Index);
-            }
             let close_icon = glyph_for(ui, "close", ui.theme().font_size_sm + 2.0);
             if ui
                 .button(tr0("info-close"))
@@ -321,81 +269,67 @@ pub fn render(
                 actions.push(SearchAction::Close);
             }
         });
-        // 过滤选项：五个开关直接绑定状态，变化后由应用层触发防抖搜索并写回设置。
-        let mut options_changed = false;
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            if ui
-                .checkbox(&mut state.options.use_pinyin, tr0("search.option.pinyin"))
-                .changed()
-            {
-                options_changed = true;
-            }
-            if ui
-                .checkbox(
-                    &mut state.options.search_content,
-                    tr0("search.option.content"),
-                )
-                .changed()
-            {
-                options_changed = true;
-            }
-            if ui
-                .checkbox(
-                    &mut state.options.hide_system_files,
-                    tr0("search.option.hideSystem"),
-                )
-                .changed()
-            {
-                options_changed = true;
-            }
-            if ui
-                .checkbox(
-                    &mut state.options.hide_dot_files,
-                    tr0("search.option.hideDotFiles"),
-                )
-                .changed()
-            {
-                options_changed = true;
-            }
-            if ui
-                .checkbox(
-                    &mut state.options.hide_dot_folders,
-                    tr0("search.option.hideDotFolders"),
-                )
-                .changed()
-            {
-                options_changed = true;
-            }
-        });
-        if options_changed {
-            actions.push(SearchAction::OptionsChanged);
-        }
-        // 索引状态行。
-        if let Some(status) = &state.status {
-            let line = status_line(status);
-            ui.row().gap(6).items_center().children(|ui| {
-                if status.scanning {
-                    ui.spinner();
-                }
-                ui.text(line).text_sm().muted();
-            });
-        }
+        // 更多结果提示与错误各占一行。
         if state.has_more {
             ui.text(tr0("search.hasMore")).text_sm().muted();
         }
         if let Some(error) = &state.error {
             ui.text(error).text_sm().muted();
         }
-        // 结果区：左侧列表，右侧预览列（复用应用层的预览面板）。
-        ui.row().w_fill().gap(8).children(|ui| {
-            ui.column().w(Sizing::FILL).children(|ui| {
-                render_results(ui, state, &mut actions);
+        // 过滤选项收进可展开的「筛选」区，五开关紧凑换行排列；变化后由应用层触发防抖搜索并写回设置。
+        let mut options_changed = false;
+        ui.collapsible(tr0("search.filters")).children(|ui| {
+            ui.flow().w_fill().gap(10).items_center().children(|ui| {
+                if ui
+                    .checkbox(&mut state.options.use_pinyin, tr0("search.option.pinyin"))
+                    .changed()
+                {
+                    options_changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut state.options.search_content,
+                        tr0("search.option.content"),
+                    )
+                    .changed()
+                {
+                    options_changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut state.options.hide_system_files,
+                        tr0("search.option.hideSystem"),
+                    )
+                    .changed()
+                {
+                    options_changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut state.options.hide_dot_files,
+                        tr0("search.option.hideDotFiles"),
+                    )
+                    .changed()
+                {
+                    options_changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut state.options.hide_dot_folders,
+                        tr0("search.option.hideDotFolders"),
+                    )
+                    .changed()
+                {
+                    options_changed = true;
+                }
             });
-            ui.column()
-                .w(Sizing::Fixed(PREVIEW_COLUMN_WIDTH))
-                .h(PREVIEW_COLUMN_HEIGHT)
-                .overflow_hidden()
-                .children(|ui| preview(ui));
+        });
+        if options_changed {
+            actions.push(SearchAction::OptionsChanged);
+        }
+        // 结果区：列表占满剩余宽度和高度。
+        ui.column().w_fill().h_fill().children(|ui| {
+            render_results(ui, state, &mut actions);
         });
     });
     if ui.dialog_dismissed(key) {
@@ -442,15 +376,13 @@ mod tests {
     }
 
     #[test]
-    fn request_uses_scope_root_and_normalized_query() {
+    fn request_uses_current_directory_root_and_normalized_query() {
         let options = SearchOptions::default();
-        let current = build_request(SearchScope::Current, "/work", "  report  ", &options);
-        assert_eq!(current.query, "report");
-        assert_eq!(current.root.as_deref(), Some("/work"));
-        assert_eq!(current.limit, Some(500));
-        assert_eq!(current.options, Some(options_to_contract(&options)));
-        let global = build_request(SearchScope::Global, "/work", "report", &options);
-        assert_eq!(global.root, None);
+        let request = build_request("/work", "  report  ", &options);
+        assert_eq!(request.query, "report");
+        assert_eq!(request.root.as_deref(), Some("/work"));
+        assert_eq!(request.limit, Some(500));
+        assert_eq!(request.options, Some(options_to_contract(&options)));
     }
 
     #[test]
@@ -517,16 +449,6 @@ mod tests {
     fn highlight_terms_merge_names_and_paths() {
         let terms = highlight_terms(r#"report "my file" path:Users/me ext:pdf"#);
         assert_eq!(terms, vec!["REPORT", "MY FILE", "USERS/ME"]);
-    }
-
-    #[test]
-    fn custom_folders_drop_legacy_defaults() {
-        let folders = clean_custom_folders(Some(
-            "/Applications\n/System/Applications\n~/Applications\n/work\n/work/\n",
-        ));
-        assert_eq!(folders, vec!["/work", "/work/"]);
-        assert!(clean_custom_folders(None).is_empty());
-        assert!(clean_custom_folders(Some("  \n\n")).is_empty());
     }
 
     #[test]

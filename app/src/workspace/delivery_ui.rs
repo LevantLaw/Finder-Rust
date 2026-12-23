@@ -303,10 +303,10 @@ pub fn render_pin_dialog(
                 ui.alert(error);
             }
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button(tr0("settings.cancel")).ghost().clicked() {
+                if ui.button(tr0("settings.cancel")).small().ghost().clicked() {
                     actions.push(DeliveryAction::PinCancel);
                 }
-                if ui.button(tr0("ui.502")).primary().clicked() {
+                if ui.button(tr0("ui.502")).small().primary().clicked() {
                     actions.push(DeliveryAction::PinConfirm);
                 }
             });
@@ -351,10 +351,10 @@ pub fn render_incoming_dialog(
                 }
             });
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button(tr0("settings.cancel")).ghost().clicked() {
+                if ui.button(tr0("settings.cancel")).small().ghost().clicked() {
                     actions.push(DeliveryAction::IncomingReject);
                 }
-                if ui.button(tr0("dialog.confirm")).primary().clicked() {
+                if ui.button(tr0("dialog.confirm")).small().primary().clicked() {
                     actions.push(DeliveryAction::IncomingAccept);
                 }
             });

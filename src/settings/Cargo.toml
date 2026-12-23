@@ -13,6 +13,11 @@ contracts.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSWorkspace"] }
+
 [[test]]
 name = "settings"
 path = "../tests/settings/settings.rs"

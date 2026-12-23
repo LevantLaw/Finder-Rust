@@ -45,6 +45,14 @@ impl Fixture {
             previous_thumbs,
         }
     }
+
+    fn home_label(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 impl Drop for Fixture {
@@ -617,17 +625,24 @@ fn pinned_folder_icon_size_matches_preset_and_has_unpin_button() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (_fixture, alpha, mut harness) = pinned_setup("s5-sidebar-pin-ui");
 
-    // 固定文件夹图标与预设图标同尺寸（同为 15×15 的可见范围）。
+    // 侧栏统一使用同一个 folder.svg：固定文件夹图标在 15px 槽位内水平铺满，
+    // 垂直方向略矮于描边字形的预设图标（文件夹轮廓本身底部留白）。
     let pinned_rect = harness.get(Role::Link, "alpha").rect();
-    let home_rect = harness.get(Role::Link, "Home").rect();
     let pinned_box = sidebar_icon_bbox(&harness, pinned_rect.x, pinned_rect.y, pinned_rect.h);
-    let home_box = sidebar_icon_bbox(&harness, home_rect.x, home_rect.y, home_rect.h);
+    let pinned_w = pinned_box.1 - pinned_box.0 + 1;
+    let pinned_h = pinned_box.3 - pinned_box.2 + 1;
     assert_eq!(
-        pinned_box, home_box,
-        "pinned folder icon {pinned_box:?} should match preset icon {home_box:?}"
+        pinned_w, 15,
+        "pinned folder icon {pinned_box:?} should fill the 15px slot"
     );
-    assert_eq!(pinned_box.1 - pinned_box.0 + 1, 15);
-    assert_eq!(pinned_box.3 - pinned_box.2 + 1, 15);
+    assert!(
+        (12..=15).contains(&pinned_h),
+        "pinned folder icon {pinned_box:?} should nearly fill the slot vertically"
+    );
+    assert!(
+        finder_desktop::icons::icon_svg("folder-sidebar").is_none(),
+        "folder-sidebar.svg should be removed"
+    );
 
     // 固定行的「取消固定」按钮紧跟在名称后面，与名称在同一行内一起绘制。
     let unpin = harness.get(Role::Button, &tr0("sidebar.unpin")).rect();
@@ -649,14 +664,14 @@ fn pinned_folder_icon_size_matches_preset_and_has_unpin_button() {
 #[test]
 fn favorite_rows_reorder_with_insertion_line_and_boundaries() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (_fixture, alpha, mut harness) = pinned_setup("s5-fav-reorder");
+    let (fixture, alpha, mut harness) = pinned_setup("s5-fav-reorder");
     let accent = rgb(cpui::Theme::light().accent);
     let pin = format!("pin:{}", alpha.to_string_lossy());
     let pos = |order: &[String], token: &str| order.iter().position(|t| t == token).unwrap();
 
     // 1) 拖动固定行到 Home 行下半段：横线画在 Home 行底部，松开后插到 Home 之后。
     let from = harness.get(Role::Link, "alpha").rect();
-    let home = harness.get(Role::Link, "Home").rect();
+    let home = harness.get(Role::Link, &fixture.home_label()).rect();
     let dest = (home.x + 60.0, home.y + home.h * 0.8);
     harness.press_at((from.x + 60.0, from.y + from.h / 2.0));
     harness.move_to(dest);
@@ -677,7 +692,7 @@ fn favorite_rows_reorder_with_insertion_line_and_boundaries() {
 
     // 2) 拖动 Documents 到首行 Home 上半段：横线画在 Home 行上方（最上边界），松开后插到 Home 之前。
     let docs = harness.get(Role::Link, "Documents").rect();
-    let home = harness.get(Role::Link, "Home").rect();
+    let home = harness.get(Role::Link, &fixture.home_label()).rect();
     let dest = (home.x + 60.0, home.y + home.h * 0.2);
     harness.press_at((docs.x + 60.0, docs.y + docs.h / 2.0));
     harness.move_to(dest);
@@ -732,7 +747,7 @@ fn dropping_directory_on_favorite_row_shows_line_and_pins_after() {
     });
     let accent = rgb(cpui::Theme::light().accent);
     let from = harness.get(Role::Label, "alpha").rect();
-    let home = harness.get(Role::Link, "Home").rect();
+    let home = harness.get(Role::Link, &fixture.home_label()).rect();
     let dest = (home.x + 60.0, home.y + home.h * 0.8);
     harness.press_at((from.x + from.w / 2.0, from.y + from.h / 2.0));
     harness.move_to(dest);
@@ -748,4 +763,51 @@ fn dropping_directory_on_favorite_row_shows_line_and_pins_after() {
     let order = saved_favorites_order();
     let pos = |token: &str| order.iter().position(|t| t == token).unwrap();
     assert_eq!(pos(&pin), pos("home") + 1, "order {order:?}");
+}
+
+fn label_count(harness: &Harness<FinderApp>, name: &str) -> usize {
+    harness
+        .all(Role::Label)
+        .iter()
+        .filter(|element| element.name() == Some(name))
+        .count()
+}
+
+#[test]
+fn dragging_shows_ghost_with_icon_and_name() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, alpha, mut harness) = pinned_setup("s5-drag-ghost");
+    let from = harness.get(Role::Link, "alpha").rect();
+    let home = harness.get(Role::Link, &fixture.home_label()).rect();
+    // 拖动开始前，名称在侧栏与窗格里各出现一次。
+    let before = label_count(&harness, "alpha");
+    harness.press_at((from.x + 60.0, from.y + from.h / 2.0));
+    harness.move_to((home.x + 60.0, home.y + home.h * 0.2));
+    // 拖动中多出一个跟随指针的幽灵：图标 + 名称。
+    assert!(
+        label_count(&harness, "alpha") > before,
+        "drag ghost should show the dragged name"
+    );
+    harness.release_at((home.x + 60.0, home.y + home.h * 0.2));
+    wait_for(&mut harness, "ghost gone", |harness| {
+        label_count(harness, "alpha") <= before
+    });
+    assert!(alpha.exists());
+}
+
+#[test]
+fn dragging_file_from_pane_shows_ghost_with_name() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = start("s5-drag-ghost-file");
+    let from = harness.get(Role::Label, "a.txt").rect();
+    let into_sidebar = (from.x - 160.0, from.y);
+    harness.press_at((from.x + from.w / 2.0, from.y + from.h / 2.0));
+    harness.move_to(into_sidebar);
+    let labels = harness
+        .all(Role::Label)
+        .iter()
+        .filter(|element| element.name() == Some("a.txt"))
+        .count();
+    assert!(labels > 1, "drag ghost should show the dragged file name");
+    harness.release_at(into_sidebar);
 }

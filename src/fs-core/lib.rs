@@ -4,6 +4,7 @@ pub mod cancel;
 pub mod listing;
 pub mod ops;
 pub mod sidebar;
+pub mod stats;
 pub mod tasks;
 pub mod thumbnails;
 pub mod trash;

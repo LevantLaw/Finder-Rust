@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use cpui::Shortcut;
+use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use finder_desktop::logic::panes::PaneLayout;
 use finder_desktop::logic::path::History;
@@ -133,6 +133,7 @@ fn session_snapshot_round_trip_preserves_fields() {
         panes: Some(vec!["/Users/demo/projects".into(), "/Users/demo".into()]),
         active_pane: Some(1),
         sort: Some(custom_sort()),
+        pane_sizes: None,
     };
     let json = serialize_session(&snapshot);
     let parsed = parse_session(Some(&json), "/fallback");
@@ -726,8 +727,10 @@ fn toolbar_nav_buttons_use_small_spacing() {
         harness.find(Role::Label, "a.txt").is_some()
     });
 
-    // 第一行四个导航按钮改为小号按钮（高 24），相邻间距 8。
-    let nav: Vec<_> = ["Back", "Forward", "Enclosing folder", "Refresh"]
+    // 窗格工具条只剩后退、前进、地址栏（内嵌搜索）、子文件夹；「上一级」「刷新」按钮已移除。
+    assert!(harness.find(Role::Button, "Enclosing folder").is_none());
+    assert!(harness.find(Role::Button, "Refresh").is_none());
+    let nav: Vec<_> = ["Back", "Forward"]
         .iter()
         .map(|name| {
             harness
@@ -737,35 +740,45 @@ fn toolbar_nav_buttons_use_small_spacing() {
         })
         .collect();
     for rect in &nav {
-        assert_eq!(rect.h, 24.0, "nav button should be small");
+        assert_eq!(rect.h, 20.0, "pane nav button should use the tiny size");
     }
     let nav_gap = nav[1].x - (nav[0].x + nav[0].w);
     assert!(
-        (nav_gap - 8.0).abs() < 0.6,
-        "single-pane nav gap should be 8, got {nav_gap}"
+        (nav_gap - 6.0).abs() < 0.6,
+        "single-pane nav gap should be 6, got {nav_gap}"
     );
 
-    // 第二行按钮间距 6：第一行比第二行略宽。
+    // 顶栏按钮比窗格按钮大一号（高 32），排序按钮在顶栏里。
     let sort_rect = harness.find(Role::Button, "Sort and group").unwrap().rect();
-    let mut row2: Vec<(f32, f32)> = harness
-        .all(Role::Button)
-        .into_iter()
-        .map(|element| element.rect())
-        .filter(|rect| (rect.y - sort_rect.y).abs() < 0.6)
-        .map(|rect| (rect.x, rect.w))
-        .collect();
-    row2.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let row2_gap = row2
-        .windows(2)
-        .map(|pair| pair[1].0 - (pair[0].0 + pair[0].1))
-        .fold(f32::MAX, f32::min);
-    assert!(
-        (row2_gap - 6.0).abs() < 0.6,
-        "second row gap should be 6, got {row2_gap}"
+    assert_eq!(
+        sort_rect.h, 32.0,
+        "top bar button should use the medium size"
     );
-    assert!(nav_gap > row2_gap);
+    let task_rect = harness.find(Role::Button, "Tasks").unwrap().rect();
+    let layout_rect = harness.find(Role::Button, "Pane layout").unwrap().rect();
+    assert!((task_rect.y - sort_rect.y).abs() < 0.6);
+    assert!((layout_rect.y - sort_rect.y).abs() < 0.6);
+    assert!(sort_rect.x < task_rect.x && task_rect.x < layout_rect.x);
+    // 顶栏与窗口边缘留出足够间距（右侧至少 16，顶部至少 8）。
+    let right_margin = 1200.0 - (layout_rect.x + layout_rect.w);
+    assert!(
+        right_margin >= 15.5,
+        "top bar right margin should be >= 16, got {right_margin}"
+    );
+    assert!(
+        sort_rect.y >= 8.0,
+        "top bar top margin should be >= 8, got {}",
+        sort_rect.y
+    );
+    // 窗格工具条高 40、地址栏高 26，上下各留 7 像素间距（后退按钮高 20，距顶栏底边 10 像素）。
+    let top_bar_bottom = sort_rect.y + sort_rect.h + sort_rect.y;
+    assert!(
+        nav[0].y - top_bar_bottom >= 9.0,
+        "pane address bar top padding too tight: back.y={}, top_bar_bottom={top_bar_bottom}",
+        nav[0].y
+    );
 
-    // 多窗格紧凑模式：导航按钮仍是小号，间距收紧到 6。
+    // 多窗格紧凑模式：窗格导航按钮仍是小号，间距收紧到 4。
     switch_layout(&mut harness, "Two columns");
     let mut backs: Vec<_> = harness
         .all(Role::Button)
@@ -775,7 +788,7 @@ fn toolbar_nav_buttons_use_small_spacing() {
         .collect();
     backs.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert_eq!(backs.len(), 2);
-    assert_eq!(backs[0].h, 24.0);
+    assert_eq!(backs[0].h, 20.0);
     let forward_left = harness
         .all(Role::Button)
         .into_iter()
@@ -785,9 +798,204 @@ fn toolbar_nav_buttons_use_small_spacing() {
         .expect("left forward button");
     let compact_gap = forward_left.x - (backs[0].x + backs[0].w);
     assert!(
-        (compact_gap - 6.0).abs() < 0.6,
-        "compact nav gap should be 6, got {compact_gap}"
+        (compact_gap - 4.0).abs() < 0.6,
+        "compact nav gap should be 4, got {compact_gap}"
     );
+}
+
+#[test]
+fn address_bar_magnifier_sits_inside_and_opens_search() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("toolbar-magnifier");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+
+    // 放大镜在地址栏内部最右端：与后退/前进同一行，位于面包屑文字右侧。
+    let back = harness.find(Role::Button, "Back").unwrap().rect();
+    let forward = harness.find(Role::Button, "Forward").unwrap().rect();
+    let search = harness.find(Role::Button, "Search").unwrap().rect();
+    let crumb = harness.find(Role::Label, "~").unwrap().rect();
+    assert!((search.y + search.h / 2.0 - (back.y + back.h / 2.0)).abs() < 1.0);
+    assert!(search.x > forward.x + forward.w);
+    assert!(search.x >= crumb.x + crumb.w);
+    assert!(search.x < 1200.0 && search.x + search.w <= 1200.0);
+
+    // 点放大镜打开当前目录搜索，不会同时进入路径编辑。
+    let path_before = harness.app.current_path().to_owned();
+    harness.click_at((search.x + search.w / 2.0, search.y + search.h / 2.0));
+    wait_for(&mut harness, "search opened by magnifier", |harness| {
+        harness.app.search_is_open()
+    });
+    assert!(harness
+        .find(Role::TextInput, "Click to edit path")
+        .is_none());
+    assert_eq!(harness.app.current_path(), path_before);
+    harness.key(Key::Escape);
+    wait_for(&mut harness, "search closed", |harness| {
+        !harness.app.search_is_open()
+    });
+
+    // 编辑输入框态同样内嵌放大镜：点它收起编辑框并打开搜索，不提交路径。
+    harness.click(Role::Label, "~");
+    wait_for(&mut harness, "omnibox input", |harness| {
+        harness
+            .find(Role::TextInput, "Click to edit path")
+            .is_some()
+    });
+    harness.frame();
+    let input = harness
+        .find(Role::TextInput, "Click to edit path")
+        .unwrap()
+        .rect();
+    let search = harness.find(Role::Button, "Search").unwrap().rect();
+    assert!((search.y + search.h / 2.0 - (input.y + input.h / 2.0)).abs() < 1.0);
+    assert!(search.x >= input.x);
+    harness.click_at((search.x + search.w / 2.0, search.y + search.h / 2.0));
+    wait_for(
+        &mut harness,
+        "search opened from omnibox magnifier",
+        |harness| harness.app.search_is_open(),
+    );
+    assert!(harness
+        .find(Role::TextInput, "Click to edit path")
+        .is_none());
+    assert_eq!(harness.app.current_path(), path_before);
+}
+
+#[test]
+fn top_bar_controls_follow_active_pane() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("toolbar-active-pane");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+    switch_layout(&mut harness, "Two columns");
+    harness.frame();
+    assert_eq!(harness.app.active_pool(), 1);
+    assert_eq!(harness.app.pane(1).view_mode, ViewMode::List);
+
+    // 顶栏只有一套视图切换控件，作用于当前活动窗格（右窗格）。
+    let radios = harness
+        .all(Role::RadioButton)
+        .into_iter()
+        .filter(|element| element.name() == Some("Column view"))
+        .count();
+    assert_eq!(radios, 1);
+    harness.click(Role::RadioButton, "Column view");
+    wait_for(&mut harness, "right pane column view", |harness| {
+        harness.app.pane(1).view_mode == ViewMode::Columns
+    });
+    assert_eq!(harness.app.pane(0).view_mode, ViewMode::List);
+
+    // 切到左窗格：顶栏按钮改作用到左窗格。
+    let right_x = harness
+        .all(Role::Button)
+        .into_iter()
+        .filter(|element| element.name() == Some("Back"))
+        .map(|element| element.rect().x)
+        .fold(f32::MIN, f32::max);
+    let left_file = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("a.txt") && element.rect().x < right_x)
+        .expect("a.txt in left pane");
+    harness.click_at(left_file.center());
+    wait_for(&mut harness, "left pane active", |harness| {
+        harness.app.active_pool() == 0
+    });
+    harness.frame();
+    harness.click(Role::RadioButton, "List view");
+    wait_for(&mut harness, "left pane list view", |harness| {
+        harness.app.pane(0).view_mode == ViewMode::List
+    });
+    assert_eq!(harness.app.pane(1).view_mode, ViewMode::Columns);
+
+    // 排序面板作用于活动窗格（左窗格），右窗格排序不变。
+    harness.click(Role::Button, "Sort and group");
+    wait_for(&mut harness, "sort popover", |harness| {
+        harness.find(Role::Button, "Sort by Size").is_some()
+    });
+    harness.click(Role::Button, "Sort by Size");
+    wait_for(&mut harness, "left pane sorted by size", |harness| {
+        harness.app.pane(0).sort.sort_field == SortField::Size
+    });
+    assert_eq!(harness.app.pane(1).sort.sort_field, SortField::Name);
+
+    // 隐藏文件开关也只改活动窗格。
+    harness.click(Role::Button, "Toggle hidden files");
+    wait_for(&mut harness, "left pane hidden toggled", |harness| {
+        harness.app.pane(0).show_hidden
+    });
+    assert!(!harness.app.pane(1).show_hidden);
+}
+
+#[test]
+fn narrow_window_keeps_top_bar_and_magnifier_usable() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("toolbar-narrow");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+    switch_layout(&mut harness, "Two columns");
+    harness.resize(620.0, 500.0);
+    harness.frame();
+    harness.frame();
+
+    // 顶栏按钮不换行：所有按钮与排序按钮同一行，且都在窗口内、可点。
+    let sort = harness.find(Role::Button, "Sort and group").unwrap().rect();
+    for name in [
+        "Sort and group",
+        "Preview",
+        "Toggle hidden files",
+        "Get Info",
+        "Tasks",
+        "Pane layout",
+    ] {
+        let rect = harness.find(Role::Button, name).unwrap().rect();
+        assert!(
+            (rect.y - sort.y).abs() < 0.6,
+            "{name} wrapped to another row"
+        );
+        assert!(
+            rect.x >= 0.0 && rect.x + rect.w <= 620.0 && rect.h > 0.0,
+            "{name} outside narrow window: {rect:?}"
+        );
+    }
+    harness.click(Role::Button, "Toggle hidden files");
+    wait_for(&mut harness, "hidden toggled in narrow window", |harness| {
+        harness.app.pane(harness.app.active_pool()).show_hidden
+    });
+
+    // 多窗格且窗口变窄：每个窗格的放大镜仍完整可见。
+    let searches: Vec<_> = harness
+        .all(Role::Button)
+        .into_iter()
+        .filter(|element| element.name() == Some("Search"))
+        .map(|element| element.rect())
+        .collect();
+    assert_eq!(searches.len(), 2);
+    for rect in &searches {
+        assert!(rect.w > 0.0 && rect.h > 0.0);
+        assert!(
+            rect.x >= 0.0 && rect.x + rect.w <= 620.0,
+            "magnifier outside narrow window: {rect:?}"
+        );
+    }
+    let first = searches.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    harness.click_at((first.x + first.w / 2.0, first.y + first.h / 2.0));
+    wait_for(&mut harness, "search opened in narrow pane", |harness| {
+        harness.app.search_is_open()
+    });
 }
 
 fn rgb(color: cpui::Color) -> u32 {
@@ -813,10 +1021,10 @@ fn single_pane_corners_show_window_background_not_border() {
     });
     let theme = cpui::Theme::light();
     let bg = rgb(theme.background);
-    // 由工具条后退按钮反推窗格左上角：单窗格工具条左右内边距 12，首行高 40、按钮高 24。
+    // 由工具条后退按钮反推窗格左上角：单窗格工具条左右内边距 10，行高 40、按钮高 20。
     let back = harness.find(Role::Button, "Back").unwrap().rect();
-    let left_edge = back.x - 12.0;
-    let top_edge = back.y - 8.0;
+    let left_edge = back.x - 10.0;
+    let top_edge = back.y - 10.0;
     assert_eq!(
         pixel_at(&harness, left_edge + 1.0, top_edge + 1.0),
         bg,

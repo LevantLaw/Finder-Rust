@@ -419,11 +419,6 @@ pub const SIDEBAR_VISIBILITY_ITEMS: &[SidebarVisibilityItem] = &[
         setting_key: "sidebar_show_movies",
         label_key: "sidebar.movies",
     },
-    SidebarVisibilityItem {
-        id: "volume:/",
-        setting_key: "sidebar_show_macintosh_hd",
-        label_key: "sidebar.rootVolume",
-    },
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -743,6 +738,24 @@ pub fn remove_group_path(groups: &[SidebarGroup], id: &str, path: &str) -> Group
     )
 }
 
+/// 去掉与容器挂载同路径的磁盘条目，避免同一挂载点在「磁盘」和「挂载」两组重复出现。
+pub fn drop_container_mount_disks<T>(
+    disks: Vec<T>,
+    container_mounts: &[ContainerMount],
+    path: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    disks
+        .into_iter()
+        .filter(|disk| {
+            let disk_path = path(disk);
+            !container_mounts
+                .iter()
+                .filter_map(|mount| mount.path.as_deref())
+                .any(|mount_path| mount_path == disk_path)
+        })
+        .collect()
+}
+
 /// 正在运行的容器运行时，在侧栏「挂载」分组里各占一行；退出运行时后自动消失。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerMount {
@@ -752,6 +765,59 @@ pub struct ContainerMount {
 }
 
 /// 检测正在运行的 Docker Desktop、OrbStack、Rancher Desktop。
+/// 进程内判断是否有同名的运行中进程（macOS 用 `proc_listpids` + `proc_name`），
+/// 避免侧栏每次轮询都 fork `pgrep`。
+#[cfg(target_os = "macos")]
+fn process_running(name: &str) -> bool {
+    use std::os::raw::{c_int, c_void};
+
+    extern "C" {
+        fn proc_listpids(kind: u32, typeinfo: u32, buffer: *mut c_void, buffersize: c_int)
+            -> c_int;
+        fn proc_name(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+    }
+    const PROC_ALL_PIDS: u32 = 1;
+    const PID_SIZE: usize = std::mem::size_of::<c_int>();
+    unsafe {
+        let needed = proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0);
+        if needed <= 0 {
+            return false;
+        }
+        let mut pids: Vec<c_int> = vec![0; needed as usize / PID_SIZE + 128];
+        let bytes = proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr() as *mut c_void,
+            (pids.len() * PID_SIZE) as c_int,
+        );
+        if bytes <= 0 {
+            return false;
+        }
+        let count = (bytes as usize / PID_SIZE).min(pids.len());
+        let mut buf = [0u8; 64];
+        for &pid in &pids[..count] {
+            if pid <= 0 {
+                continue;
+            }
+            let len = proc_name(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32);
+            if len <= 0 {
+                continue;
+            }
+            let bytes = &buf[..(len as usize).min(buf.len())];
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            if &bytes[..end] == name.as_bytes() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_running(_name: &str) -> bool {
+    false
+}
+
 pub fn detect_container_mounts() -> Vec<ContainerMount> {
     // (进程名, 应用名, 显示名)
     const CANDIDATES: &[(&str, &str, &str)] = &[
@@ -761,13 +827,7 @@ pub fn detect_container_mounts() -> Vec<ContainerMount> {
     ];
     let mut out = Vec::new();
     for (process, app, name) in CANDIDATES {
-        let running = std::process::Command::new("/usr/bin/pgrep")
-            .args(["-x", process])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        let running = process_running(process);
         if !running {
             continue;
         }
@@ -857,6 +917,29 @@ mod tests {
     fn folder_name_last_segment() {
         assert_eq!(folder_name("/Users/me/Documents"), "Documents");
         assert_eq!(folder_name("/"), "/");
+    }
+
+    #[test]
+    fn container_mount_disks_are_dropped_from_disk_list() {
+        let mounts = vec![
+            ContainerMount {
+                name: "OrbStack".into(),
+                app: "OrbStack".into(),
+                path: Some("/Users/me/OrbStack".into()),
+            },
+            ContainerMount {
+                name: "Docker".into(),
+                app: "Docker".into(),
+                path: None,
+            },
+        ];
+        let disks = vec![
+            ("/Volumes/Data", "Data"),
+            ("/Users/me/OrbStack", "OrbStack"),
+            ("/", "Macintosh HD"),
+        ];
+        let kept = drop_container_mount_disks(disks, &mounts, |disk| disk.0);
+        assert_eq!(kept, vec![("/Volumes/Data", "Data"), ("/", "Macintosh HD")]);
     }
 
     #[test]

@@ -170,7 +170,11 @@ impl Transform {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PairLayout {
     None,
-    List { stacked: bool },
+    List {
+        stacked: bool,
+        /// Labels stay on one line in a column as wide as the widest label.
+        fixed_labels: bool,
+    },
     Row,
 }
 
@@ -575,7 +579,7 @@ impl Tree {
                 _ => (max.max(above + below), min_max),
             };
             let inner = match (axis, node.pairs) {
-                (Axis::X, PairLayout::List { stacked: false }) => {
+                (Axis::X, PairLayout::List { stacked: false, .. }) => {
                     let widths = self.pair_widths(i);
                     widths.label + widths.gap + widths.value
                 }
@@ -625,8 +629,11 @@ impl Tree {
             let inner = (get(node.rect, axis) - pad).max(0.0) / child_scale;
             if axis == Axis::X {
                 match node.pairs {
-                    PairLayout::List { stacked } => {
-                        self.size_pairs(i, inner, stacked);
+                    PairLayout::List {
+                        stacked,
+                        fixed_labels,
+                    } => {
+                        self.size_pairs(i, inner, stacked, fixed_labels);
                         continue;
                     }
                     PairLayout::Row => continue, // The list has sized both slots.
@@ -746,14 +753,20 @@ impl Tree {
     }
 
     /// Uses one label width for the whole list, giving the value its minimum before stacking.
-    fn size_pairs(&mut self, list: usize, inner: f32, stacked: bool) {
+    fn size_pairs(&mut self, list: usize, inner: f32, stacked: bool, fixed_labels: bool) {
         let columns = if stacked {
             None
         } else {
             let widths = self.pair_widths(list);
             let available = inner - widths.gap;
-            let label = widths.label.min(available * 0.5).min(available - widths.value_min);
-            (label >= widths.label_min).then_some((label, available - label))
+            if fixed_labels {
+                // The widest label keeps its full width, so labels never wrap or stack unless
+                // the panel is narrower than the label column itself.
+                (widths.label <= available).then_some((widths.label, available - widths.label))
+            } else {
+                let label = widths.label.min(available * 0.5).min(available - widths.value_min);
+                (label >= widths.label_min).then_some((label, available - label))
+            }
         };
         let (direction, align) = if columns.is_some() {
             (Direction::Row, Align::Baseline)

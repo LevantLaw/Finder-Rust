@@ -1,13 +1,10 @@
 use super::*;
+use cpui::IconName;
 
 impl FinderApp {
     /// 面板打开时的目标同步：预览看单选文件，信息面板按选区回退到当前目录。
     /// 目标变化时重置对应状态并发起后台请求；每帧在渲染前调用。
     pub(super) fn sync_side_panel(&mut self) {
-        // 搜索浮层打开期间由浮层管理预览目标，不让窗格选区覆盖。
-        if self.search.open {
-            return;
-        }
         if !self.side_panel.visible {
             self.preview.target = None;
             self.info.target = None;
@@ -100,10 +97,11 @@ impl FinderApp {
                     self.info.tags.clear();
                     self.info.all_tags.clear();
                     self.info.rating = 0;
-                    self.info.tag_input.clear();
                     self.info.volume = None;
+                    self.info.folder_stats = None;
                     // 换目标后旧的哈希结果作废，避免复制到上一个文件的哈希。
                     self.ui_latest_op.insert(UiSlot::Hash, 0);
+                    self.ui_latest_op.insert(UiSlot::FolderStats, 0);
                     if let Some(path) = &target {
                         self.spawn_info_meta(path);
                     } else {
@@ -151,6 +149,33 @@ impl FinderApp {
         self.ui_latest_op.insert(UiSlot::DefaultApp, apps_op);
         self.ui_latest_op.insert(UiSlot::InfoTags, tags_op);
         self.ui_latest_op.insert(UiSlot::Volume, volume_op);
+        // 目录条目才统计文件夹大小与类型，结果在后台线程算完后回到信息面板。
+        let is_directory = self
+            .info
+            .entry
+            .as_ref()
+            .map(|entry| entry.kind == contracts::EntryKind::Directory)
+            .unwrap_or(false);
+        if is_directory {
+            let stats_op = self.next_op();
+            self.ui_latest_op.insert(UiSlot::FolderStats, stats_op);
+            let services = Arc::clone(&self.shared.services);
+            let sink = self.window_sink();
+            let target = path.to_owned();
+            let spawned = thread::Builder::new()
+                .name("finder-folder-stats".into())
+                .spawn(move || {
+                    let result = services.folder_stats(target.clone());
+                    sink.send(AppEvent::FolderStatsLoaded {
+                        op_id: stats_op,
+                        path: target,
+                        result,
+                    });
+                });
+            if spawned.is_err() {
+                self.ui_latest_op.remove(&UiSlot::FolderStats);
+            }
+        }
         // 仅图片条目才请求 EXIF；非图片时清掉 InfoMeta 槽位，EXIF 结果不会晚到。
         let is_image = self
             .info
@@ -653,6 +678,7 @@ impl FinderApp {
                                         if let Some(path) = &self.preview.target {
                                             if ui
                                                 .button(tr0("preview-quicklook-open"))
+                                                .small()
                                                 .disabled(!quicklook_ok)
                                                 .tooltip(tr0("p2.delivery.needsBridge"))
                                                 .clicked()
@@ -841,9 +867,6 @@ impl FinderApp {
     pub(super) fn render_info_panel(&mut self, ui: &mut Ui<'_>) {
         let theme = ui.theme();
         let mut close = false;
-        let mut quicklook: Option<String> = None;
-        let quicklook_ok = self.quicklook_ok();
-        let mut open_terminal: Option<String> = None;
         let mut copy_path: Option<String> = None;
         let mut copy_text: Option<String> = None;
         let mut compute_hash: Option<String> = None;
@@ -851,24 +874,24 @@ impl FinderApp {
         let mut choose_other: Option<String> = None;
         let mut set_rating: Option<(String, u8)> = None;
         let mut tag_submit: Option<(String, String)> = None;
-        let mut delete_tag: Option<(String, String)> = None;
+        let mut tag_write: Option<(String, Vec<String>)> = None;
         let mut eject: Option<String> = None;
         ui.column()
             .w_fill()
             .h_fill()
             .bg(theme.background)
             .children(|ui| {
-                // 头部对照原版 `.info-header`：40 高、标题字号、底部细分隔线，操作按钮靠右。
+                // 头部：36 高、正文大小加粗，底部细分隔线，操作按钮靠右。
                 ui.row()
                     .w_fill()
-                    .h(40)
-                    .pl(14)
-                    .pr(8)
+                    .h(36)
+                    .pl(12)
+                    .pr(6)
                     .items_center()
                     .children(|ui| {
                         ui.text(tr0("info-title"))
-                            .text_size(theme.font_size_title)
-                            .font_medium();
+                            .text_size(theme.font_size)
+                            .font_semibold();
                         ui.spacer();
                         ui.row().gap(2).items_center().children(|ui| {
                             let icon_size = theme.font_size_sm + 2.0;
@@ -916,9 +939,9 @@ impl FinderApp {
                     ui.column()
                         .w_fill()
                         .px(12)
-                        .pt(10)
+                        .pt(8)
                         .pb(12)
-                        .gap(10)
+                        .gap(8)
                         .children(|ui| {
                             let target = self.info.target.clone();
                             let Some(target) = target else {
@@ -941,9 +964,15 @@ impl FinderApp {
                                 }
                                 ui.column().w_fill().gap(2).children(|ui| {
                                     ui.text(&text)
-                                        .text_size(theme.font_size_title)
-                                        .font_semibold();
-                                    ui.text(&target).text_sm().muted().selectable();
+                                        .text_size(theme.font_size)
+                                        .font_semibold()
+                                        .w_fill()
+                                        .line_clamp(2);
+                                    ui.text(&target)
+                                        .text_sm()
+                                        .muted()
+                                        .selectable()
+                                        .w_fill();
                                 });
                                 return;
                             }
@@ -959,12 +988,14 @@ impl FinderApp {
                                         &[self.info.directory_count.to_string()],
                                     );
                                     info_hero(ui, "folder", name, &summary);
-                                    ui.description_list().children(|list| {
-                                        list.item(tr0("info-kind")).text(tr0("p2-kind-folder"));
-                                        list.item(tr0("info-path")).children(|ui| {
-                                            ui.text(&target).text_sm().selectable();
+                                    ui.column().text_sm().w_fill().children(|ui| {
+                                        ui.description_list().fixed_labels().children(|list| {
+                                            list.item(tr0("info-kind"))
+                                                .text(tr0("p2-kind-folder"));
+                                            list.item(tr0("info-path")).selectable_text(&target);
+                                            list.item(tr0("info-items"))
+                                                .text(self.info.directory_count);
                                         });
-                                        list.item(tr0("info-items")).text(self.info.directory_count);
                                     });
                                 } else {
                                     let empty_icon = glyph_for(ui, "folder", 22.0);
@@ -972,13 +1003,22 @@ impl FinderApp {
                                 }
                                 return;
                             };
-                            // 身份区：文件名与种类/大小摘要，对应原版 `.info-identity`。
+                            // 身份区：文件名与种类/大小摘要。
                             ui.column().w_fill().gap(2).children(|ui| {
                                 ui.text(&entry.name)
-                                    .text_size(theme.font_size_title)
-                                    .font_semibold();
+                                    .text_size(theme.font_size)
+                                    .font_semibold()
+                                    .w_fill()
+                                    .line_clamp(2);
                                 let summary = if entry.kind == contracts::EntryKind::Directory {
-                                    info::kind_text(&entry).to_owned()
+                                    match &self.info.folder_stats {
+                                        Some(stats) => format!(
+                                            "{} · {}",
+                                            info::kind_text(&entry),
+                                            crate::logic::format::format_size(stats.bytes as f64)
+                                        ),
+                                        None => info::kind_text(&entry).to_owned(),
+                                    }
                                 } else {
                                     format!(
                                         "{} · {}",
@@ -988,41 +1028,46 @@ impl FinderApp {
                                 };
                                 ui.text(summary).text_sm().muted();
                             });
-                            // 默认应用：标签在上，下拉框占满剩余宽度，打开按钮固定在右侧。
-                            ui.column().w_fill().gap(4).children(|ui| {
+                            // 默认应用：标签在上，下拉框与打开按钮并排，共用设置页的紧凑构建。
+                            ui.column().w_fill().gap(3).children(|ui| {
                                 ui.text(tr0("ui-754")).text_sm().muted();
-                                let candidates = self.info.candidates.clone();
-                                let mut selected_app = self.info.selected_app.clone();
-                                let mut options: Vec<(String, String)> = candidates
-                                    .iter()
-                                    .map(|app| (app.bundle_id.clone(), app.name.clone()))
-                                    .collect();
-                                if !options.iter().any(|(id, _)| {
-                                    Some(id)
-                                        == self.info.default_app.as_ref().map(|a| &a.bundle_id)
-                                }) {
-                                    if let Some(default) = &self.info.default_app {
-                                        options.insert(
+                                // 候选应用带上图标；默认应用不在候选里时插到最前。
+                                let mut entries: Vec<info::AppCandidate> =
+                                    self.info.candidates.clone();
+                                if let Some(default) = &self.info.default_app {
+                                    if !entries
+                                        .iter()
+                                        .any(|app| app.bundle_id == default.bundle_id)
+                                    {
+                                        entries.insert(
                                             0,
-                                            (default.bundle_id.clone(), default.name.clone()),
+                                            info::AppCandidate {
+                                                bundle_id: default.bundle_id.clone(),
+                                                name: default.name.clone(),
+                                                icon_base64: default.icon_base64.clone(),
+                                            },
                                         );
                                     }
                                 }
-                                options.push(("__other__".to_owned(), tr0("ui-755")));
                                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                    if !options.is_empty()
-                                        && ui
-                                            .select(&mut selected_app, &options)
-                                            .aria_label(tr0("ui-754"))
-                                            .w_fill()
-                                            .changed()
-                                    {
-                                        if selected_app == "__other__" {
-                                            // 「其他应用」：起线程调系统选择器，选择结果直接打开。
-                                            choose_other = Some(target.clone());
-                                        } else {
-                                            self.info.selected_app = selected_app.clone();
-                                            open_with = Some((target.clone(), selected_app));
+                                    if !entries.is_empty() {
+                                        let chosen = super::open_with_picker(
+                                            ui,
+                                            &tr0("ui-754"),
+                                            &entries,
+                                            &self.info.selected_app,
+                                            true,
+                                        );
+                                        match chosen {
+                                            Some(super::PickedApp::Other) => {
+                                                // 「其他应用」：起线程调系统选择器，选择结果直接打开。
+                                                choose_other = Some(target.clone());
+                                            }
+                                            Some(super::PickedApp::App(bundle_id)) => {
+                                                self.info.selected_app = bundle_id.clone();
+                                                open_with = Some((target.clone(), bundle_id));
+                                            }
+                                            None => {}
                                         }
                                     }
                                     if ui.button(tr0("p2.contextOpen")).small().clicked() {
@@ -1035,33 +1080,45 @@ impl FinderApp {
                                     }
                                 });
                             });
-                            // 基本字段：标签在左、值靠右，对应原版 `.info-field` 行。
-                            ui.description_list().children(|list| {
-                                list.item(tr0("info-created"))
-                                    .text(info::time_text(entry.created_ms));
-                                list.item(tr0("info-modified"))
-                                    .text(info::time_text(entry.modified_ms));
-                                list.item(tr0("info-path")).children(|ui| {
-                                    ui.text(&entry.path).text_sm().selectable();
-                                });
-                                list.item(tr0("info-size")).text(info::size_text(&entry));
-                                list.item(tr0("info-kind")).text(info::kind_text(&entry));
-                                list.item(tr0("info-accessed"))
-                                    .text(info::time_text(entry.accessed_ms));
-                                list.item("SHA-256").children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .justify_end()
-                                        .items_center()
-                                        .gap(6)
-                                        .children(|ui| {
+                            // 基本字段：标签列固定宽度不换行，值在右侧换行。
+                            ui.column().text_sm().w_fill().children(|ui| {
+                                ui.description_list().fixed_labels().children(|list| {
+                                    list.item(tr0("info-created"))
+                                        .text(info::time_text(entry.created_ms));
+                                    list.item(tr0("info-modified"))
+                                        .text(info::time_text(entry.modified_ms));
+                                    list.item(tr0("info-path")).selectable_text(&entry.path);
+                                    // 复制路径紧贴在位置值下方，单独一行，不随宽度换行。
+                                    list.item("").children(|ui| {
+                                        if ui
+                                            .button(tr0("ui-355"))
+                                            .small()
+                                            .primary()
+                                            .clicked()
+                                        {
+                                            copy_path = Some(entry.path.clone());
+                                        }
+                                    });
+                                    list.item(tr0("info-size")).text(match &self.info.folder_stats {
+                                        Some(stats)
+                                            if entry.kind == contracts::EntryKind::Directory =>
+                                        {
+                                            crate::logic::format::format_size(stats.bytes as f64)
+                                        }
+                                        _ => info::size_text(&entry),
+                                    });
+                                    list.item(tr0("info-kind")).text(info::kind_text(&entry));
+                                    list.item(tr0("info-accessed"))
+                                        .text(info::time_text(entry.accessed_ms));
+                                    list.item("SHA-256").children(|ui| {
+                                        ui.row().w_fill().items_center().gap(6).children(|ui| {
                                             if let Some(hash) = self.info.hash_cache.get(&target) {
                                                 let short: String = hash.chars().take(16).collect();
                                                 ui.text(format!("{short}…"))
                                                     .mono()
-                                                    .text_sm()
                                                     .selectable()
-                                                    .truncate();
+                                                    .truncate()
+                                                    .w_fill();
                                                 if ui
                                                     .button(tr0("ui-012"))
                                                     .small()
@@ -1084,6 +1141,7 @@ impl FinderApp {
                                                 ui.text(error).text_sm().muted();
                                             }
                                         });
+                                    });
                                 });
                             });
                             // EXIF：非目录条目都显示分区标题，图片且读到字段时列出。
@@ -1095,22 +1153,29 @@ impl FinderApp {
                                 );
                                 match self.info.meta.as_ref() {
                                     Some(meta) if is_image && info::has_exif_fields(meta) => {
-                                        ui.description_list().children(|list| {
-                                            if let (Some(w), Some(h)) = (meta.width, meta.height) {
-                                                list.item(tr0("info-dimensions"))
-                                                    .text(format!("{w} × {h}"));
-                                            }
-                                            if let Some(taken) = &meta.taken_at {
-                                                list.item(tr0("info-takenAt")).text(taken);
-                                            }
-                                            if let Some(lat) = meta.latitude {
-                                                list.item(tr0("info-latitude"))
-                                                    .text(format!("{lat:.5}"));
-                                            }
-                                            if let Some(lon) = meta.longitude {
-                                                list.item(tr0("info-longitude"))
-                                                    .text(format!("{lon:.5}"));
-                                            }
+                                        ui.column().text_sm().w_fill().children(|ui| {
+                                            ui.description_list().fixed_labels().children(
+                                                |list| {
+                                                    if let (Some(w), Some(h)) =
+                                                        (meta.width, meta.height)
+                                                    {
+                                                        list.item(tr0("info-dimensions"))
+                                                            .text(format!("{w} × {h}"));
+                                                    }
+                                                    if let Some(taken) = &meta.taken_at {
+                                                        list.item(tr0("info-takenAt"))
+                                                            .text(taken);
+                                                    }
+                                                    if let Some(lat) = meta.latitude {
+                                                        list.item(tr0("info-latitude"))
+                                                            .text(format!("{lat:.5}"));
+                                                    }
+                                                    if let Some(lon) = meta.longitude {
+                                                        list.item(tr0("info-longitude"))
+                                                            .text(format!("{lon:.5}"));
+                                                    }
+                                                },
+                                            );
                                         });
                                     }
                                     _ => {
@@ -1132,67 +1197,69 @@ impl FinderApp {
                                     }
                                 }
                             }
-                            // 标签与评分。
+                            // 标签：输入即筛选已有标签，结果显示在下拉列表里；没有匹配时可新建。
                             info_section_title(ui, &tr0("info-tags"));
-                            ui.row().w_fill().gap(6).children(|ui| {
-                                for tag in self.info.tags.clone() {
-                                    if ui.badge(&tag.name).closable().closed() {
-                                        delete_tag = Some((target.clone(), tag.id.clone()));
-                                    }
-                                }
-                                if self.info.tags.is_empty() {
-                                    ui.text(tr0("tags-empty")).text_sm().muted();
-                                }
-                            });
-                            let resp = ui
-                                .text_input(&mut self.info.tag_input)
-                                .aria_label(tr0("ui-582"))
+                            let options: Vec<(String, String)> = self
+                                .info
+                                .all_tags
+                                .iter()
+                                .map(|tag| (tag.id.clone(), tag.name.clone()))
+                                .collect();
+                            let mut tag_ids: Vec<String> = self
+                                .info
+                                .tags
+                                .iter()
+                                .map(|tag| tag.id.clone())
+                                .collect();
+                            let mut created_tag: Option<String> = None;
+                            let changed = ui
+                                .multi_combobox(&mut tag_ids, &options)
                                 .placeholder(tr0("ui-582"))
+                                .aria_label(tr0("ui-582"))
+                                .creatable(&mut created_tag)
                                 .small()
                                 .w_fill()
-                                .response();
-                            if resp.submitted() {
-                                let name = self.info.tag_input.trim().to_owned();
-                                if !name.is_empty() {
-                                    tag_submit = Some((target.clone(), name));
-                                }
+                                .changed();
+                            if changed {
+                                self.info.tags = tag_ids
+                                    .iter()
+                                    .filter_map(|id| {
+                                        self.info
+                                            .all_tags
+                                            .iter()
+                                            .find(|tag| &tag.id == id)
+                                            .cloned()
+                                    })
+                                    .collect();
+                                tag_write = Some((target.clone(), tag_ids));
+                            }
+                            if let Some(name) = created_tag {
+                                tag_submit = Some((target.clone(), name));
                             }
                             // 评分：点第 n 颗星设为 n 星（清除用单独按钮）。
                             ui.row().gap(2).items_center().children(|ui| {
                                 for stars in 1..=5u8 {
                                     let mut pressed = self.info.rating >= stars;
-                                    if ui.toggle(&mut pressed, "★").small().outline().changed() {
+                                    if ui
+                                        .toggle(&mut pressed, "★")
+                                        .icon(IconName::Star)
+                                        .icon_only()
+                                        .tooltip("★")
+                                        .small()
+                                        .outline()
+                                        .changed()
+                                    {
                                         set_rating = Some((target.clone(), stars));
                                     }
                                 }
-                                if ui
-                                    .button(tr0("info-rating-clear"))
-                                    .small()
-                                    .ghost()
-                                    .clicked()
+                                if self.info.rating > 0
+                                    && ui
+                                        .button(tr0("info-rating-clear"))
+                                        .small()
+                                        .ghost()
+                                        .clicked()
                                 {
                                     set_rating = Some((target.clone(), 0));
-                                }
-                            });
-                            ui.separator();
-                            // 快捷操作：整行按钮纵向排列，对应原版 `.info-quick-actions`。
-                            ui.column().w_fill().gap(2).children(|ui| {
-                                if ui.button(tr0("ui-355")).small().ghost().w_fill().clicked() {
-                                    copy_path = Some(entry.path.clone());
-                                }
-                                if ui.button(tr0("ui-584")).small().ghost().w_fill().clicked() {
-                                    open_terminal = Some(entry.path.clone());
-                                }
-                                if ui
-                                    .button(tr0("preview-quicklook-open"))
-                                    .small()
-                                    .ghost()
-                                    .w_fill()
-                                    .disabled(!quicklook_ok)
-                                    .tooltip(tr0("p2.delivery.needsBridge"))
-                                    .clicked()
-                                {
-                                    quicklook = Some(entry.path.clone());
                                 }
                             });
                             if let Some(error) = &self.info.open_error {
@@ -1205,18 +1272,14 @@ impl FinderApp {
             self.side_panel.visible = false;
             self.side_panel.pinned = false;
         }
-        if let Some(path) = quicklook {
-            self.spawn_quicklook(path);
-        }
-        if let Some(path) = open_terminal {
-            self.spawn_open_in_terminal(path);
-        }
         if let Some(path) = copy_path {
             // 复制路径在渲染闭包内无法调用 ui（借用已结束），交给下一帧的动作队列。
             self.pending_copy_text = Some(path);
+            self.push_copy_path_toast();
         }
         if let Some(text) = copy_text {
             self.pending_copy_text = Some(text);
+            self.push_copy_path_toast();
         }
         if let Some(path) = compute_hash {
             self.spawn_hash(path);
@@ -1238,12 +1301,11 @@ impl FinderApp {
             self.info.rating = stars;
             self.spawn_set_info_rating(path, stars);
         }
-        if let Some((path, name)) = tag_submit {
-            self.info.tag_input.clear();
-            self.submit_info_tag(path, name);
+        if let Some((path, ids)) = tag_write {
+            self.spawn_write_info_tags(path, ids);
         }
-        if let Some((path, tag_id)) = delete_tag {
-            self.delete_info_tag(path, tag_id);
+        if let Some((path, name)) = tag_submit {
+            self.submit_info_tag(path, name);
         }
     }
 
@@ -1290,18 +1352,6 @@ impl FinderApp {
             self.info.open_error = Some("failed to start tag writer".to_owned());
         }
     }
-
-    /// 信息面板删除标签：去掉指定 id 后写回。
-    pub(super) fn delete_info_tag(&mut self, path: String, tag_id: String) {
-        let ids: Vec<String> = self
-            .info
-            .tags
-            .iter()
-            .filter(|tag| tag.id != tag_id)
-            .map(|tag| tag.id.clone())
-            .collect();
-        self.spawn_write_info_tags(path, ids);
-    }
 }
 
 /// 读取标签列表与各路径的标签、评分；单次读取失败记下首个错误，其余读取成功的照常返回。
@@ -1314,7 +1364,7 @@ pub(super) type TagsSnapshot = (
 
 pub(super) fn load_tags_snapshot(services: &FinderServices, paths: &[String]) -> TagsSnapshot {
     let mut error: Option<String> = None;
-    let tags = match services.list_tags() {
+    let tags = match services.list_tags_by_usage() {
         Ok(tags) => tags,
         Err(err) => {
             error.get_or_insert(err.message);
@@ -1365,18 +1415,21 @@ pub(super) fn info_section_title(ui: &mut Ui<'_>, label: &str) {
     ui.text(label).text_sm().font_semibold().muted();
 }
 
-/// 简介面板的头部身份区：图标在上、名称与摘要居中，对应原版 `.info-hero`。
+/// 简介面板的头部身份区：图标在上、名称与摘要居中。
 pub(super) fn info_hero(ui: &mut Ui<'_>, icon: &str, name: &str, summary: &str) {
     ui.column()
         .w_fill()
         .items_center()
-        .gap(6)
-        .py(8)
+        .gap(4)
+        .py(6)
         .children(|ui| {
-            let icon = glyph_for(ui, icon, 48.0);
-            show_icon_decorative(ui, &icon, 48.0);
-            let title_size = ui.theme().font_size_title;
-            ui.text(name).text_size(title_size).font_semibold();
+            let icon = glyph_for(ui, icon, 40.0);
+            show_icon_decorative(ui, &icon, 40.0);
+            let title_size = ui.theme().font_size;
+            ui.text(name)
+                .text_size(title_size)
+                .font_semibold()
+                .line_clamp(2);
             ui.text(summary).text_sm().muted();
         });
 }

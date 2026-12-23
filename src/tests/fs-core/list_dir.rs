@@ -181,6 +181,68 @@ fn symlink_to_directory_is_listed_as_directory() {
         .find(|entry| entry.name == "alias")
         .unwrap();
     assert_eq!(alias.kind, EntryKind::Directory);
+    // 软链图标带 alias 角标。
+    assert_eq!(
+        alias.icon,
+        IconDescriptor::Composite {
+            base: Box::new(IconDescriptor::fallback()),
+            badge: "alias".into(),
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_file_gets_alias_badge() {
+    let dir = TempDir::new("symlink-file");
+    let target = dir.0.join("target.txt");
+    fs::write(&target, b"x").unwrap();
+    std::os::unix::fs::symlink(&target, dir.0.join("link")).unwrap();
+
+    let res = fs_core().list_dir(&request(&dir.0, false)).unwrap();
+    let link = res
+        .entries
+        .iter()
+        .find(|entry| entry.name == "link")
+        .unwrap();
+    assert_eq!(link.kind, EntryKind::Symlink);
+    assert!(matches!(
+        &link.icon,
+        IconDescriptor::Composite { badge, .. } if badge == "alias"
+    ));
+    let target_entry = res
+        .entries
+        .iter()
+        .find(|entry| entry.name == "target.txt")
+        .unwrap();
+    assert!(!matches!(
+        target_entry.icon,
+        IconDescriptor::Composite { .. }
+    ));
+}
+
+#[test]
+fn alias_file_gets_alias_badge() {
+    let dir = TempDir::new("alias-file");
+    fs::write(dir.0.join("bookmark"), b"book\0\0\0\0mark").unwrap();
+    fs::write(dir.0.join("plain.txt"), b"plain").unwrap();
+
+    let res = fs_core().list_dir(&request(&dir.0, false)).unwrap();
+    let alias = res
+        .entries
+        .iter()
+        .find(|entry| entry.name == "bookmark")
+        .unwrap();
+    assert!(matches!(
+        &alias.icon,
+        IconDescriptor::Composite { badge, .. } if badge == "alias"
+    ));
+    let plain = res
+        .entries
+        .iter()
+        .find(|entry| entry.name == "plain.txt")
+        .unwrap();
+    assert!(!matches!(plain.icon, IconDescriptor::Composite { .. }));
 }
 
 #[test]

@@ -53,6 +53,14 @@ impl Fixture {
             previous_thumbs,
         }
     }
+
+    fn home_label(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 impl Drop for Fixture {
@@ -574,6 +582,204 @@ fn multi_pane_layouts_and_focus() {
 }
 
 #[test]
+fn escape_and_blank_click_clear_pane_selection() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-clear-selection");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    std::fs::write(fixture.root.join("b.txt"), b"bb").unwrap();
+
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+
+    // 多选两个文件。
+    harness.click(Role::Label, "a.txt");
+    harness.frame();
+    harness.hold_command(true);
+    harness.click(Role::Label, "b.txt");
+    harness.hold_command(false);
+    harness.frame();
+    assert_eq!(harness.app.selected_paths().len(), 2);
+
+    // ESC 清空。
+    harness.key(Key::Escape);
+    harness.frame();
+    assert!(
+        harness.app.selected_paths().is_empty(),
+        "ESC should clear selection"
+    );
+
+    // 再选中，点窗格下方空白清空。
+    harness.click(Role::Label, "a.txt");
+    harness.frame();
+    assert_eq!(harness.app.selected_paths().len(), 1);
+    let bottom = harness.snapshot().height as f32;
+    harness.click_at((300.0, bottom - 90.0));
+    harness.frame();
+    assert!(
+        harness.app.selected_paths().is_empty(),
+        "clicking blank area should clear selection"
+    );
+}
+
+#[test]
+fn drag_from_blank_marquee_selects_entries() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-marquee");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    std::fs::write(fixture.root.join("b.txt"), b"bb").unwrap();
+
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+
+    let a = harness.find(Role::Label, "a.txt").unwrap().rect();
+    let b = harness.find(Role::Label, "b.txt").unwrap().rect();
+    // 从下方空白处按下，向上拖过两行：两行都应在框内。
+    let start = (a.x - 6.0, b.y + b.h + 30.0);
+    let end = (a.x + a.w + 20.0, a.y - 4.0);
+    harness.press_at(start);
+    harness.move_to(((start.0 + end.0) / 2.0, (start.1 + end.1) / 2.0));
+    harness.move_to(end);
+    harness.release_at(end);
+    harness.frame();
+    let selected = harness.app.selected_paths();
+    assert_eq!(
+        selected.len(),
+        2,
+        "marquee should select both rows: {selected:?}"
+    );
+}
+
+#[test]
+fn type_to_search_selects_by_prefix_ignoring_leading_dot() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-type-search");
+    std::fs::write(fixture.root.join("alpha.txt"), b"a").unwrap();
+    std::fs::write(fixture.root.join("beta.txt"), b"b").unwrap();
+    std::fs::write(fixture.root.join(".gitignore"), b"g").unwrap();
+    std::fs::write(fixture.root.join("gamma.txt"), b"c").unwrap();
+
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "alpha.txt").is_some()
+    });
+    // 显示隐藏文件，让 .gitignore 出现在列表里。
+    harness.click(Role::Button, "Toggle hidden files");
+    wait_for(&mut harness, "dotfile shown", |harness| {
+        harness.find(Role::Label, ".gitignore").is_some()
+    });
+
+    let gitignore = fixture
+        .root
+        .join(".gitignore")
+        .to_string_lossy()
+        .into_owned();
+    let beta = fixture.root.join("beta.txt").to_string_lossy().into_owned();
+
+    // 敲 "git"：忽略前导点，命中 .gitignore。
+    harness.type_text("git");
+    harness.frame();
+    assert_eq!(harness.app.selected_paths(), vec![gitignore.clone()]);
+
+    // 敲非英文不触发，选择不变。
+    harness.type_text("文");
+    harness.frame();
+    assert_eq!(harness.app.selected_paths(), vec![gitignore.clone()]);
+
+    // 稍后敲 "be"（新窗口）命中 beta.txt。
+    harness.advance(Duration::from_millis(900));
+    harness.type_text("be");
+    harness.frame();
+    assert_eq!(harness.app.selected_paths(), vec![beta.clone()]);
+}
+
+#[test]
+fn pane_splitters_resize_columns_and_rows() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-pane-splitters");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+
+    // 两列：取最右侧分隔符（窗格列之间）向右拖，左列变宽。
+    harness.click(Role::Button, "Pane layout");
+    harness.frame();
+    harness.click(Role::Button, "Two columns");
+    wait_for(&mut harness, "two columns laid out", |harness| {
+        harness.app.layout() == PaneLayout::TwoColumns
+            && harness.app.pane_sizes().columns.len() == 2
+    });
+    for _ in 0..3 {
+        harness.frame();
+    }
+    let before = harness.app.pane_sizes().columns[0];
+    let splitter = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .max_by(|a, b| a.center().0.total_cmp(&b.center().0))
+        .expect("pane column splitter");
+    let center = splitter.center();
+    harness.drag_at(center, (center.0 + 60.0, center.1));
+    for _ in 0..3 {
+        harness.frame();
+    }
+    let after = harness.app.pane_sizes().columns[0];
+    assert!(
+        after > before + 20.0,
+        "left column should widen: before {before}, after {after}"
+    );
+
+    // 左一右二：右列内部上下分隔符向下拖，上行变高。
+    harness.click(Role::Button, "Pane layout");
+    harness.frame();
+    harness.click(Role::Button, "One left, two right");
+    wait_for(&mut harness, "left one right two laid out", |harness| {
+        harness.app.layout() == PaneLayout::MainLeftTwoRowsRight
+            && harness.app.pane_sizes().rows.len() == 2
+            && harness.app.pane_sizes().rows[1].len() == 2
+    });
+    for _ in 0..3 {
+        harness.frame();
+    }
+    let before_row = harness.app.pane_sizes().rows[1][0];
+    let vertical = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .filter(|splitter| splitter.rect().w > splitter.rect().h * 2.0)
+        .max_by(|a, b| a.center().1.total_cmp(&b.center().1))
+        .expect("vertical pane row splitter");
+    let center = vertical.center();
+    harness.drag_at(center, (center.0, center.1 + 40.0));
+    for _ in 0..3 {
+        harness.frame();
+    }
+    let after_row = harness.app.pane_sizes().rows[1][0];
+    assert!(
+        after_row > before_row + 10.0,
+        "upper right pane should grow: before {before_row}, after {after_row}"
+    );
+
+    // 拖出来的尺寸随会话写回。
+    harness.advance(Duration::from_millis(600));
+    wait_for(&mut harness, "session saved pane sizes", |harness| {
+        harness
+            .app
+            .setting_value(finder_desktop::logic::session::SESSION_KEY)
+            .is_some_and(|raw| raw.contains("\"paneSizes\""))
+    });
+}
+
+#[test]
 fn omnibox_sort_filter_group() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let fixture = Fixture::new("s4-omnibox");
@@ -614,7 +820,7 @@ fn omnibox_sort_filter_group() {
     });
 
     // 回 home，地址栏输入相对路径回车跳转（不再弹出建议列表）
-    harness.click(Role::Link, "Home");
+    harness.click(Role::Link, &fixture.home_label());
     wait_for(&mut harness, "home again", |harness| {
         harness.find(Role::Label, "small.txt").is_some()
     });
@@ -627,7 +833,7 @@ fn omnibox_sort_filter_group() {
     });
 
     // Esc 关闭地址栏
-    harness.click(Role::Link, "Home");
+    harness.click(Role::Link, &fixture.home_label());
     wait_for(&mut harness, "home third", |harness| {
         harness.find(Role::Label, "small.txt").is_some()
     });
@@ -702,7 +908,7 @@ fn streaming_cancel_and_directory_watch() {
 
     // 快速导航：旧目录的流式结果按请求号丢弃
     harness.click(Role::Link, "Desktop");
-    harness.click(Role::Link, "Home");
+    harness.click(Role::Link, &fixture.home_label());
     wait_for(&mut harness, "home after rapid nav", |harness| {
         harness.app.current_path() == fixture.root.to_string_lossy()
             && !harness.app.is_loading()
@@ -805,7 +1011,7 @@ fn large_directory_virtual_window() {
 }
 
 #[test]
-fn nonexistent_path_shows_error_and_recovers() {
+fn nonexistent_path_falls_back_to_start_path_without_error() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let fixture = Fixture::new("s4-error");
     std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
@@ -821,17 +1027,12 @@ fn nonexistent_path_shows_error_and_recovers() {
     wait_for_text_input(&mut harness);
     harness.type_text(&missing.to_string_lossy());
     harness.key(Key::Enter);
-    wait_for(&mut harness, "error path", |harness| {
-        harness.app.current_path() == missing.to_string_lossy()
-            && harness.app.pane(0).error.is_some()
-            && !harness.app.is_loading()
-    });
-
-    // 返回 home 后错误状态清除，目录恢复正常显示。
-    harness.click(Role::Link, "Home");
-    wait_for(&mut harness, "recover home", |harness| {
+    // 失效目录不再把原始错误抛到状态栏，直接回到配置的初始位置（夹具里 Downloads 不存在，
+    // 落到 home）。
+    wait_for(&mut harness, "fallback to home", |harness| {
         harness.app.current_path() == fixture.root.to_string_lossy()
             && harness.app.pane(0).error.is_none()
+            && !harness.app.is_loading()
             && harness.find(Role::Label, "a.txt").is_some()
     });
 }
@@ -983,7 +1184,7 @@ fn sidebar_highlights_active_pane_and_follows_pane_switch() {
         harness.find(Role::Label, "a.txt").is_some()
     });
     assert!(harness
-        .get(Role::Link, "Home")
+        .get(Role::Link, &fixture.home_label())
         .node
         .aria_current()
         .is_some());
@@ -1005,7 +1206,7 @@ fn sidebar_highlights_active_pane_and_follows_pane_switch() {
         "active pane directory should be highlighted"
     );
     assert!(harness
-        .get(Role::Link, "Home")
+        .get(Role::Link, &fixture.home_label())
         .node
         .aria_current()
         .is_none());
@@ -1015,7 +1216,7 @@ fn sidebar_highlights_active_pane_and_follows_pane_switch() {
     harness.frame();
     assert_eq!(harness.app.active_pool(), 0);
     assert!(harness
-        .get(Role::Link, "Home")
+        .get(Role::Link, &fixture.home_label())
         .node
         .aria_current()
         .is_some());
@@ -1344,13 +1545,13 @@ fn pane_chrome_layers_outline_and_single_pane_not_highlighted() {
     assert_eq!(pixel_at(&harness, 400.0, bottom_y), muted);
     assert_eq!(pixel_at(&harness, 800.0, bottom_y), highlight);
 
-    // 非活动窗格有中性轮廓。
+    // 非活动窗格有中性轮廓（现在由无边框分隔条隔开，接缝比旧的 8 像素间隙略靠右）。
     let outline_xs: Vec<f32> = (0..1200)
         .map(|x| x as f32)
         .filter(|&x| pixel_at(&harness, x, 400.0) == border)
         .collect();
     assert!(
-        outline_xs.iter().any(|&x| (600.0..720.0).contains(&x)),
+        outline_xs.iter().any(|&x| (600.0..760.0).contains(&x)),
         "inactive pane should draw an outline: {outline_xs:?}"
     );
 
@@ -1431,34 +1632,34 @@ fn grid_columns_follow_width_zoom_and_panes() {
         harness.app.view_mode() == ViewMode::Grid
             && harness.find(Role::Label, "file-00.txt").is_some()
     });
-    // 1200 宽、默认缩放下是 9 列（格子 96 + 间距 2，左右各留 8）。
-    wait_for(&mut harness, "grid 9 cols", |harness| {
-        harness.app.pane(0).grid_columns == 9
+    // 1200 宽、默认缩放下是 8 列（格子至少容纳首行 8 个汉字，左右各留 8）。
+    wait_for(&mut harness, "grid 8 cols", |harness| {
+        harness.app.pane(0).grid_columns == 8
     });
 
     // 窗口变窄：每行列数跟着可视区域宽度变少，恢复宽度后变回来。
     harness.resize(900.0, 700.0);
-    wait_for(&mut harness, "grid 6 cols after resize", |harness| {
-        harness.app.pane(0).grid_columns == 6
+    wait_for(&mut harness, "grid 5 cols after resize", |harness| {
+        harness.app.pane(0).grid_columns == 5
     });
     harness.resize(1200.0, 800.0);
-    wait_for(&mut harness, "grid 9 cols after restore", |harness| {
-        harness.app.pane(0).grid_columns == 9
+    wait_for(&mut harness, "grid 8 cols after restore", |harness| {
+        harness.app.pane(0).grid_columns == 8
     });
 
     // cmd+ / cmd- 放大缩小图标与文件名，每行列数随之减少、恢复。
     harness.shortcut(Shortcut::parse("cmd-shift-=").unwrap());
-    wait_for(&mut harness, "grid 8 cols zoom in", |harness| {
-        harness.app.pane(0).grid_columns == 8
-    });
-    harness.shortcut(Shortcut::parse("cmd-shift-=").unwrap());
     wait_for(&mut harness, "grid 7 cols zoom in", |harness| {
         harness.app.pane(0).grid_columns == 7
     });
+    harness.shortcut(Shortcut::parse("cmd-shift-=").unwrap());
+    wait_for(&mut harness, "grid 6 cols zoom in", |harness| {
+        harness.app.pane(0).grid_columns == 6
+    });
     harness.shortcut(Shortcut::parse("cmd--").unwrap());
     harness.shortcut(Shortcut::parse("cmd--").unwrap());
-    wait_for(&mut harness, "grid 9 cols zoom back", |harness| {
-        harness.app.pane(0).grid_columns == 9
+    wait_for(&mut harness, "grid 8 cols zoom back", |harness| {
+        harness.app.pane(0).grid_columns == 8
     });
 
     // 多窗格：每个窗格按自己的可用宽度算列数。
@@ -1485,6 +1686,48 @@ fn grid_columns_follow_width_zoom_and_panes() {
     wait_for(&mut harness, "right pane grid 4 cols", |harness| {
         harness.app.pane(1).view_mode == ViewMode::Grid && harness.app.pane(1).grid_columns == 4
     });
+}
+
+#[test]
+fn grid_icons_top_align_when_labels_use_one_or_two_lines() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-grid-icon-align");
+    let long_name = "这是一个非常非常长的中文文件名.txt";
+    std::fs::write(fixture.root.join("short.txt"), b"x").unwrap();
+    std::fs::write(fixture.root.join(long_name), b"x").unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    harness.ctx.set_keymap(build_keymap());
+    wait_for(&mut harness, "grid entries", |harness| {
+        harness.find(Role::Label, "short.txt").is_some()
+            && harness.find(Role::Label, long_name).is_some()
+    });
+    harness.click(Role::RadioButton, "Icon grid");
+    wait_for(&mut harness, "grid icons", |harness| {
+        harness
+            .all(Role::Image)
+            .iter()
+            .any(|element| element.name() == Some("drag short.txt"))
+            && harness
+                .all(Role::Image)
+                .iter()
+                .any(|element| element.name() == Some(format!("drag {long_name}").as_str()))
+    });
+    let icon_y = |name: &str| {
+        harness
+            .all(Role::Image)
+            .into_iter()
+            .find(|element| element.name() == Some(format!("drag {name}").as_str()))
+            .unwrap_or_else(|| panic!("missing icon for {name}"))
+            .rect()
+            .y
+    };
+    let short_y = icon_y("short.txt");
+    let long_y = icon_y(long_name);
+    assert!(
+        (short_y - long_y).abs() < 0.5,
+        "图标应顶部对齐：short={short_y}, long={long_y}"
+    );
 }
 
 #[test]
@@ -1712,4 +1955,202 @@ fn applications_view_merges_system_apps_group() {
     wait_for(&mut harness, "system apps group header", |harness| {
         harness.find(Role::Label, "System Apps").is_some()
     });
+}
+
+#[test]
+fn list_view_compact_header_left_aligned_tooltip_and_column_resize() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-list-layout");
+    let long_name =
+        "very_long_filename_that_should_truncate_cleanly_in_the_name_column_0123456789.txt";
+    std::fs::write(fixture.root.join(long_name), vec![b'x'; 2048]).unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    wait_for(&mut harness, "long file listed", |harness| {
+        harness.find(Role::Label, long_name).is_some()
+    });
+
+    // 标题行降低高度：列头按钮高 20（小于数据行高 30），四列在同一行且列间留 12 像素间距。
+    let name_hdr = harness
+        .find(Role::Button, "Name ▲")
+        .or_else(|| harness.find(Role::Button, "Name ▼"))
+        .expect("name header")
+        .rect();
+    let mod_hdr = harness
+        .find(Role::Button, "Date Modified")
+        .expect("modified header")
+        .rect();
+    let size_hdr = harness
+        .find(Role::Button, "Size")
+        .expect("size header")
+        .rect();
+    let kind_hdr = harness
+        .find(Role::Button, "Kind")
+        .expect("kind header")
+        .rect();
+    assert_eq!(name_hdr.h, 20.0, "compact header button height");
+    assert!((mod_hdr.y - name_hdr.y).abs() < 0.6);
+    assert!((size_hdr.y - name_hdr.y).abs() < 0.6);
+    assert!((kind_hdr.y - name_hdr.y).abs() < 0.6);
+    assert!(
+        (mod_hdr.x - (name_hdr.x + name_hdr.w) - 12.0).abs() < 1.0,
+        "gap between Name and Date Modified should be 12"
+    );
+    assert!(
+        (size_hdr.x - (mod_hdr.x + mod_hdr.w) - 12.0).abs() < 1.0,
+        "gap between Date Modified and Size should be 12"
+    );
+    assert!(
+        (kind_hdr.x - (size_hdr.x + size_hdr.w) - 12.0).abs() < 1.0,
+        "gap between Size and Kind should be 12"
+    );
+
+    // 超长名称在名称列内截断，不侵占修改日期列；大小列改为左对齐。
+    let name_label = harness.find(Role::Label, long_name).unwrap().rect();
+    assert!(
+        name_label.x + name_label.w <= mod_hdr.x - 10.0,
+        "long name should stay truncated inside Name column: name={name_label:?}, mod={mod_hdr:?}"
+    );
+    let size_label = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| {
+            el.name()
+                .is_some_and(|text| text.contains("KB") || text.contains("2,048") || text == "2 KB")
+        })
+        .expect("size cell label")
+        .rect();
+    assert!(
+        (size_label.x - size_hdr.x).abs() < 3.0,
+        "Size column should be left-aligned with its header: size={size_label:?}, hdr={size_hdr:?}"
+    );
+
+    // 鼠标悬停行显示完整文件名的 tooltip。
+    harness.move_to((name_label.x + 10.0, name_label.y + name_label.h / 2.0));
+    harness.advance(std::time::Duration::from_millis(800));
+    harness.frame();
+    let labels: Vec<String> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter_map(|el| el.name().map(str::to_owned))
+        .collect();
+    assert!(
+        labels.iter().any(|name| name == long_name),
+        "hovering a list row should display the full name in a tooltip, labels: {labels:?}"
+    );
+
+    // 拖动「Resize Name」分隔条调整列宽，修改日期列随之右移。
+    let resize_handle = harness
+        .find(Role::Image, "Resize Name")
+        .expect("Resize Name handle")
+        .rect();
+    let width_before = harness.app.pane(0).column_widths[0];
+    let mod_x_before = mod_hdr.x;
+    let start = (
+        resize_handle.x + resize_handle.w / 2.0,
+        resize_handle.y + resize_handle.h / 2.0,
+    );
+    harness.drag_at(start, (start.0 + 70.0, start.1));
+    harness.frame();
+    let width_after = harness.app.pane(0).column_widths[0];
+    let mod_x_after = harness
+        .find(Role::Button, "Date Modified")
+        .expect("modified header after drag")
+        .rect()
+        .x;
+    assert!(
+        width_after - width_before >= 60.0,
+        "dragging Resize Name should widen column 0: before={width_before}, after={width_after}"
+    );
+    assert!(
+        mod_x_after - mod_x_before >= 60.0,
+        "Date Modified header should shift right: before={mod_x_before}, after={mod_x_after}"
+    );
+}
+
+#[test]
+fn list_view_horizontal_scroll_is_per_pane_and_syncs_header() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s4-list-hscroll");
+    std::fs::write(fixture.root.join("sample.txt"), b"hello").unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1000.0, 700.0), app);
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "sample.txt").is_some()
+    });
+
+    // 切到双列布局：每个窗格宽约 400px，小于四列总宽（~742px），各自出现横向滚动。
+    harness.click(Role::Button, "Pane layout");
+    wait_for(&mut harness, "layout popover", |harness| {
+        harness.find(Role::Button, "Two columns").is_some()
+    });
+    harness.click(Role::Button, "Two columns");
+    wait_for(&mut harness, "two panes rendered", |harness| {
+        harness
+            .all(Role::Button)
+            .into_iter()
+            .filter(|el| el.name() == Some("Date Modified"))
+            .count()
+            == 2
+    });
+    harness.frame();
+
+    let sorted_headers = |harness: &Harness<FinderApp>| -> Vec<cpui::Rect> {
+        let mut rects: Vec<_> = harness
+            .all(Role::Button)
+            .into_iter()
+            .filter(|el| el.name() == Some("Date Modified"))
+            .map(|el| el.rect())
+            .collect();
+        rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+        rects
+    };
+    let row_y = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| el.name() == Some("sample.txt"))
+        .expect("sample.txt label")
+        .rect()
+        .y;
+    let sorted_rows = |harness: &Harness<FinderApp>| -> Vec<cpui::Rect> {
+        let mut rects: Vec<_> = harness
+            .all(Role::Label)
+            .into_iter()
+            .filter(|el| el.name() == Some("sample.txt") && el.rect().y == row_y)
+            .map(|el| el.rect())
+            .collect();
+        rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+        rects
+    };
+
+    let hdr_before = sorted_headers(&harness);
+    let row_before = sorted_rows(&harness);
+    assert_eq!(hdr_before.len(), 2);
+    assert_eq!(row_before.len(), 2);
+
+    // 在左窗格列表区域横向滚动：左窗格表头和行同步左移，右窗格保持不动。
+    let left_pt = (row_before[0].x + 20.0, row_before[0].y + 10.0);
+    harness.scroll_at(left_pt, 120.0, 0.0);
+    harness.advance(std::time::Duration::from_millis(400));
+    harness.frame();
+    let hdr_after = sorted_headers(&harness);
+    let row_after = sorted_rows(&harness);
+    let hdr_delta = hdr_before[0].x - hdr_after[0].x;
+    let row_delta = row_before[0].x - row_after[0].x;
+    assert!(
+        hdr_delta > 20.0,
+        "left pane header should scroll horizontally: before={}, after={}",
+        hdr_before[0].x,
+        hdr_after[0].x
+    );
+    assert!(
+        (hdr_delta - row_delta).abs() < 2.0,
+        "header and row horizontal scroll should stay in lockstep: hdr_delta={hdr_delta}, row_delta={row_delta}"
+    );
+    assert!(
+        (hdr_after[1].x - hdr_before[1].x).abs() < 1.0,
+        "right pane should not scroll when left pane scrolls: before={}, after={}",
+        hdr_before[1].x,
+        hdr_after[1].x
+    );
 }

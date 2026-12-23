@@ -189,6 +189,7 @@ pub fn is_visible(
     name: &str,
     is_directory: bool,
     root: Option<&str>,
+    library: Option<&str>,
 ) -> bool {
     const SYSTEM_NAMES: &[&str] = &[
         ".DS_Store",
@@ -225,14 +226,12 @@ pub fn is_visible(
             return false;
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        let library = Path::new(&home).join("Library");
-        let library_str = library.to_string_lossy();
-        if is_within(path, &library_str) {
+    if let Some(library_str) = library {
+        if is_within(path, library_str) {
             let exclude = match root {
                 Some(root) => {
                     let root = root.trim_end_matches('/');
-                    root != library_str.as_ref() && is_within(&library_str, root)
+                    root != library_str && is_within(library_str, root)
                 }
                 None => true,
             };
@@ -244,17 +243,26 @@ pub fn is_visible(
     true
 }
 
+/// 预先算好用户 Library 路径，查询时每个候选不再重复读取 HOME 环境变量。
+pub fn home_library() -> Option<String> {
+    std::env::var_os("HOME").map(|home| {
+        Path::new(&home)
+            .join("Library")
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
 fn has_hidden_folder_component(path: &Path, root: Option<&Path>, is_directory: bool) -> bool {
     let relative = match root {
         Some(root) => path.strip_prefix(root).unwrap_or(path),
         None => path,
     };
-    let components: Vec<_> = relative.components().collect();
-    let count = components.len();
-    for (index, component) in components.iter().enumerate() {
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
         let text = component.as_os_str().to_string_lossy();
         if text.starts_with('.') {
-            let is_last = index + 1 == count;
+            let is_last = components.peek().is_none();
             if !is_last || is_directory {
                 return true;
             }

@@ -31,6 +31,34 @@ fn unknown_extension_falls_back_to_generic() {
 }
 
 #[test]
+fn every_generatable_image_extension_is_image_type() {
+    // 缩略图生成支持的图片扩展名必须全部映射成 image；任何新格式只加了一边就会在这里失败。
+    for ext in contracts::RASTER_IMAGE_EXTENSIONS
+        .iter()
+        .chain(contracts::SVG_IMAGE_EXTENSIONS)
+    {
+        assert_eq!(
+            file_type_key(&format!("sample.{ext}")),
+            "image",
+            "{ext} 能生成缩略图却没有被归类为图片"
+        );
+        assert_eq!(
+            file_type_key(&format!("sample.{}", ext.to_uppercase())),
+            "image"
+        );
+    }
+    assert_eq!(
+        contracts::RASTER_IMAGE_EXTENSIONS
+            .iter()
+            .copied()
+            .filter(|ext| !contracts::is_image_extension(ext))
+            .count(),
+        0
+    );
+    assert!(!contracts::is_image_extension("zip"));
+}
+
+#[test]
 fn extension_mapping_is_case_insensitive() {
     assert_eq!(file_type_key("Photo.JPG"), "image");
     assert_eq!(file_type_key("report.pdf"), "pdf");
@@ -45,10 +73,26 @@ fn extension_mapping_is_case_insensitive() {
 #[test]
 fn every_mapped_key_is_known() {
     for name in [
-        "a.png", "a.mp4", "a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.md", "a.rs", "a.zip", "a.dmg",
-        "a.ttf", "a.exe", "a.bin",
+        "a.png", "a.mp4", "a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.md", "a.cs", "a.js", "a.ts",
+        "a.py", "a.java", "a.cpp", "a.rs", "a.zip", "a.dmg", "a.ttf", "a.exe", "a.bin",
     ] {
         let key = file_type_key(name);
         assert!(KNOWN_KEYS.contains(&key), "unknown key {key} for {name}");
+    }
+}
+
+#[test]
+fn language_extensions_use_language_icons() {
+    for (name, key) in [
+        ("Program.cs", "code-cs"),
+        ("app.js", "code-js"),
+        ("app.tsx", "code-ts"),
+        ("script.py", "code-py"),
+        ("Main.java", "code-java"),
+        ("main.cpp", "code-cpp"),
+        ("lib.rs", "code-rs"),
+        ("other.rb", "code"),
+    ] {
+        assert_eq!(file_type_key(name), key, "{name}");
     }
 }

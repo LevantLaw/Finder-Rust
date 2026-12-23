@@ -75,6 +75,16 @@ struct Inner {
     cancelled: Mutex<HashSet<String>>,
     scanning: Mutex<HashSet<String>>,
     background_roots: Mutex<HashSet<String>>,
+    watch_state: Mutex<HashMap<String, WatchState>>,
+}
+
+/// 某个目录监听根的事件计数：`events` 是监听回调收到的事件数，`applied` 是已应用的事件数。
+/// 完整扫描过且 `applied == events` 时，说明索引与磁盘一致，可以直接跳过重扫。
+#[derive(Default)]
+struct WatchState {
+    events: u64,
+    applied: u64,
+    complete: bool,
 }
 
 pub struct SqliteSearch {
@@ -86,7 +96,11 @@ impl SqliteSearch {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        Self::init(Connection::open(path).map_err(db_err)?)
+        let conn = Connection::open(path).map_err(db_err)?;
+        // WAL 让写入不必等每批事务落盘，查询也不会被写入阻塞；同步级别用 NORMAL 兼顾速度与安全。
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(db_err)?;
+        Self::init(conn)
     }
 
     pub fn open_in_memory() -> Result<Self, AppError> {
@@ -107,6 +121,7 @@ impl SqliteSearch {
                 cancelled: Mutex::new(HashSet::new()),
                 scanning: Mutex::new(HashSet::new()),
                 background_roots: Mutex::new(HashSet::new()),
+                watch_state: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -214,6 +229,11 @@ fn normalize_root(root: &str) -> String {
 
 fn stat_file(path: &Path) -> Option<BasicMeta> {
     let meta = fs::symlink_metadata(path).ok()?;
+    basic_meta(path, &meta)
+}
+
+/// 用已经读到的元数据构造文件信息，避免同一文件再 stat 一次。
+fn basic_meta(path: &Path, meta: &fs::Metadata) -> Option<BasicMeta> {
     if !meta.is_file() {
         return None;
     }
@@ -243,6 +263,7 @@ fn stat_file(path: &Path) -> Option<BasicMeta> {
     })
 }
 
+#[derive(Clone)]
 struct BasicMeta {
     path: PathBuf,
     path_str: String,
@@ -363,8 +384,15 @@ fn build_row(inner: &Inner, basic: BasicMeta, scan_id: i64) -> DocumentRow {
     }
 }
 
-fn upsert_row(conn: &Connection, row: &DocumentRow, fts_enabled: bool) -> Result<(), AppError> {
-    if fts_enabled {
+/// 写入或更新一条索引；`replace` 为真时先删旧的全文索引行。
+/// `search_fts.path` 不建索引，删除要全表扫描，新文件没有旧行就不必删。
+fn upsert_row(
+    conn: &Connection,
+    row: &DocumentRow,
+    fts_enabled: bool,
+    replace: bool,
+) -> Result<(), AppError> {
+    if fts_enabled && replace {
         conn.execute("DELETE FROM search_fts WHERE path = ?1", params![row.path])
             .map_err(db_err)?;
     }
@@ -434,8 +462,75 @@ fn index_one(inner: &Inner, path: &Path) -> Result<bool, AppError> {
     maybe_analyze_photo(inner, &basic);
     let row = build_row(inner, basic, 0);
     let conn = inner.conn.lock().unwrap_or_else(|e| e.into_inner());
-    upsert_row(&conn, &row, inner.fts_enabled)?;
+    upsert_row(&conn, &row, inner.fts_enabled, true)?;
     Ok(true)
+}
+
+const MAX_BUILD_WORKERS: usize = 4;
+
+/// 多个线程并行构造索引行（读文件、提取正文、转拼音），结果保持原顺序。
+fn build_rows_parallel(
+    inner: &Arc<Inner>,
+    pending: Vec<(BasicMeta, bool)>,
+    scan_id: i64,
+    cancel_id: Option<&str>,
+) -> (Vec<(DocumentRow, bool)>, bool) {
+    let count = pending.len();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(count)
+        .min(MAX_BUILD_WORKERS);
+    if workers <= 1 {
+        let mut rows = Vec::with_capacity(count);
+        for (basic, replace) in pending {
+            if cancel_id.is_some_and(|id| is_cancelled(inner, id)) {
+                return (rows, false);
+            }
+            rows.push((build_row(inner, basic, scan_id), replace));
+        }
+        return (rows, true);
+    }
+    let chunk_size = count.div_ceil(workers);
+    let mut chunks: Vec<Vec<(BasicMeta, bool)>> = Vec::new();
+    let mut iter = pending.into_iter();
+    loop {
+        let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        chunks.push(chunk);
+    }
+    let mut rows = Vec::with_capacity(count);
+    let mut complete = true;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in chunks {
+            let inner = Arc::clone(inner);
+            handles.push(scope.spawn(move || {
+                let mut built = Vec::with_capacity(chunk.len());
+                let mut done = true;
+                for (basic, replace) in chunk {
+                    if cancel_id.is_some_and(|id| is_cancelled(&inner, id)) {
+                        done = false;
+                        break;
+                    }
+                    built.push((build_row(&inner, basic, scan_id), replace));
+                }
+                (built, done)
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok((built, done)) => {
+                    rows.extend(built);
+                    complete &= done;
+                }
+                Err(_) => complete = false,
+            }
+        }
+    });
+    (rows, complete)
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -460,6 +555,30 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
             collect_files(&path, out);
         } else if meta.is_file() {
             out.push(path);
+        }
+    }
+}
+
+/// 遍历目录并直接收集文件信息：目录项枚举时读到的元数据同时用于判断类型和后续索引，
+/// 不再对每个文件单独 stat 一次。
+fn collect_file_metas(dir: &Path, out: &mut Vec<BasicMeta>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|e| e.file_name());
+    for entry in items {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_file_metas(&path, out);
+        } else if let Some(basic) = basic_meta(&path, &meta) {
+            out.push(basic);
         }
     }
 }
@@ -515,6 +634,7 @@ fn scan_root(
     inner: &Arc<Inner>,
     root: &str,
     cancel_id: Option<&str>,
+    skip_if_clean: bool,
     progress: &mut dyn FnMut(&Arc<Inner>),
 ) -> Result<SearchStatus, AppError> {
     let normalized = normalize_root(root);
@@ -525,6 +645,9 @@ fn scan_root(
             format!("not a directory: {root}"),
         ));
     }
+    if skip_if_clean && root_is_clean(inner, &normalized) {
+        return status_of(inner);
+    }
     {
         let mut scanning = inner.scanning.lock().unwrap_or_else(|e| e.into_inner());
         if !scanning.insert(normalized.clone()) {
@@ -533,10 +656,12 @@ fn scan_root(
         }
     }
     let _ = ensure_watcher(inner, &normalized);
+    let events_at_start = watch_events(inner, &normalized);
+    let mut complete = true;
     let outcome = (|| -> Result<(), AppError> {
         let mut files = Vec::new();
-        collect_files(root_path, &mut files);
-        files.sort();
+        collect_file_metas(root_path, &mut files);
+        files.sort_by(|a, b| a.path.cmp(&b.path));
         let scan_id: i64 = {
             let conn = inner.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute(
@@ -551,64 +676,86 @@ fn scan_root(
             )
             .map_err(db_err)?
         };
-        let mut complete = true;
         for chunk in files.chunks(SCAN_BATCH) {
             if cancel_id.is_some_and(|id| is_cancelled(inner, id)) {
                 complete = false;
                 break;
             }
-            let mut metas: Vec<(BasicMeta, bool)> = Vec::with_capacity(chunk.len());
-            for path in chunk {
+            let mut metas: Vec<(&BasicMeta, bool)> = Vec::with_capacity(chunk.len());
+            for basic in chunk {
                 if cancel_id.is_some_and(|id| is_cancelled(inner, id)) {
                     complete = false;
                     break;
                 }
-                let Some(basic) = stat_file(path) else {
-                    continue;
-                };
-                let analyzed = maybe_analyze_photo(inner, &basic);
+                let analyzed = maybe_analyze_photo(inner, basic);
                 metas.push((basic, analyzed));
             }
             if !complete {
                 break;
             }
-            let mut pending: Vec<BasicMeta> = Vec::new();
+            let mut pending: Vec<(BasicMeta, bool)> = Vec::new();
             {
                 let conn = inner.conn.lock().unwrap_or_else(|e| e.into_inner());
-                for (basic, analyzed) in metas {
-                    let existing: Option<(i64, i64)> = conn
-                        .query_row(
-                            "SELECT mtime_ms, size FROM search_documents WHERE path = ?1",
-                            params![basic.path_str],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
-                        )
-                        .optional()
+                // 一批文件用一条 IN 查询取回已索引的 mtime 与大小，未变化的再一条 UPDATE 刷新 scan_id。
+                let placeholders = vec!["?"; metas.len()].join(",");
+                let select_sql = format!(
+                    "SELECT path, mtime_ms, size FROM search_documents WHERE path IN ({placeholders})"
+                );
+                let mut existing: HashMap<String, (i64, i64)> = HashMap::new();
+                {
+                    let mut select = conn.prepare(&select_sql).map_err(db_err)?;
+                    let params = metas
+                        .iter()
+                        .map(|(basic, _)| Value::Text(basic.path_str.clone()));
+                    let rows = select
+                        .query_map(params_from_iter(params), |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, i64>(2)?,
+                            ))
+                        })
                         .map_err(db_err)?;
-                    if existing == Some((basic.mtime_ms, basic.size)) && !analyzed {
-                        conn.execute(
-                            "UPDATE search_documents SET scan_id = ?1 WHERE path = ?2",
-                            params![scan_id, basic.path_str],
-                        )
-                        .map_err(db_err)?;
-                    } else {
-                        pending.push(basic);
+                    for row in rows {
+                        let (path, mtime_ms, size) = row.map_err(db_err)?;
+                        existing.insert(path, (mtime_ms, size));
                     }
+                }
+                let mut unchanged: Vec<Value> = Vec::new();
+                for (basic, analyzed) in metas {
+                    if existing.get(&basic.path_str) == Some(&(basic.mtime_ms, basic.size))
+                        && !analyzed
+                    {
+                        unchanged.push(Value::Text(basic.path_str.clone()));
+                    } else {
+                        // 新文件没有旧的全文索引行，写入时不必先删一次。
+                        let existed = existing.contains_key(&basic.path_str);
+                        pending.push(((*basic).clone(), existed));
+                    }
+                }
+                if !unchanged.is_empty() {
+                    let placeholders = vec!["?"; unchanged.len()].join(",");
+                    let update_sql = format!(
+                        "UPDATE search_documents SET scan_id = ?1 WHERE path IN ({placeholders})"
+                    );
+                    let mut mark = conn.prepare(&update_sql).map_err(db_err)?;
+                    let mut all: Vec<Value> = Vec::with_capacity(unchanged.len() + 1);
+                    all.push(Value::Integer(scan_id));
+                    all.extend(unchanged);
+                    mark.execute(params_from_iter(all.iter())).map_err(db_err)?;
                 }
             }
             if !pending.is_empty() {
-                let mut rows = Vec::with_capacity(pending.len());
-                for basic in pending {
-                    if cancel_id.is_some_and(|id| is_cancelled(inner, id)) {
-                        complete = false;
-                        break;
-                    }
-                    rows.push(build_row(inner, basic, scan_id));
+                let (rows, built_complete) =
+                    build_rows_parallel(inner, pending, scan_id, cancel_id);
+                if !built_complete {
+                    complete = false;
                 }
                 if !rows.is_empty() {
                     let conn = inner.conn.lock().unwrap_or_else(|e| e.into_inner());
                     let tx = conn.unchecked_transaction().map_err(db_err)?;
-                    for row in &rows {
-                        upsert_row(&tx, row, inner.fts_enabled)?;
+                    for (row, replace) in &rows {
+                        upsert_row(&tx, row, inner.fts_enabled, *replace)?;
                     }
                     tx.commit().map_err(db_err)?;
                 }
@@ -646,7 +793,38 @@ fn scan_root(
         .unwrap_or_else(|e| e.into_inner())
         .remove(&normalized);
     outcome?;
+    if complete {
+        mark_root_clean(inner, &normalized, events_at_start);
+    }
     status_of(inner)
+}
+
+fn root_is_clean(inner: &Inner, root: &str) -> bool {
+    let states = inner.watch_state.lock().unwrap_or_else(|e| e.into_inner());
+    states
+        .get(root)
+        .is_some_and(|state| state.complete && state.applied == state.events)
+}
+
+fn watch_events(inner: &Inner, root: &str) -> u64 {
+    inner
+        .watch_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(root)
+        .map_or(0, |state| state.events)
+}
+
+/// 扫描期间没有新事件时，把该根标记为与磁盘一致，后续搜索可直接跳过重扫。
+fn mark_root_clean(inner: &Inner, root: &str, events_at_start: u64) {
+    let mut states = inner.watch_state.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(state) = states.get_mut(root) else {
+        return;
+    };
+    if state.events == events_at_start {
+        state.complete = true;
+        state.applied = state.events;
+    }
 }
 
 fn ensure_known_watchers(inner: &Arc<Inner>) {
@@ -691,7 +869,7 @@ fn auto_ensure_root(inner: &Arc<Inner>, root: &str) {
     let inner_clone = Arc::clone(inner);
     let root_owned = normalized.clone();
     std::thread::spawn(move || {
-        let _ = scan_root(&inner_clone, &root_owned, None, &mut |_| {});
+        let _ = scan_root(&inner_clone, &root_owned, None, false, &mut |_| {});
         inner_clone
             .background_roots
             .lock()
@@ -715,8 +893,14 @@ fn ensure_watcher(inner: &Arc<Inner>, root: &str) -> Result<(), AppError> {
     // 首选 FSEvents（macOS 上 notify 的 recommended_watcher）；受限环境退回轮询目录监听。
     for use_poll in [false, true] {
         let (tx, rx) = mpsc::channel::<PathBuf>();
+        let weak_for_cb = Arc::downgrade(inner);
+        let root_for_cb = root.to_owned();
         let callback = move |result: notify::Result<notify::Event>| {
             if let Ok(event) = result {
+                if let Some(inner) = weak_for_cb.upgrade() {
+                    let mut states = inner.watch_state.lock().unwrap_or_else(|e| e.into_inner());
+                    states.entry(root_for_cb.clone()).or_default().events += 1;
+                }
                 for path in event.paths {
                     let _ = tx.send(path);
                 }
@@ -747,12 +931,19 @@ fn ensure_watcher(inner: &Arc<Inner>, root: &str) -> Result<(), AppError> {
             continue;
         }
         let weak = Arc::downgrade(inner);
-        std::thread::spawn(move || debounce_loop(weak, rx));
+        let root_for_loop = root.to_owned();
+        std::thread::spawn(move || debounce_loop(weak, rx, root_for_loop));
         inner
             .watchers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(root.to_owned(), watcher);
+        inner
+            .watch_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(root.to_owned())
+            .or_default();
         return Ok(());
     }
     Err(AppError::new(
@@ -761,7 +952,7 @@ fn ensure_watcher(inner: &Arc<Inner>, root: &str) -> Result<(), AppError> {
     ))
 }
 
-fn debounce_loop(weak: Weak<Inner>, rx: mpsc::Receiver<PathBuf>) {
+fn debounce_loop(weak: Weak<Inner>, rx: mpsc::Receiver<PathBuf>, root: String) {
     while let Ok(first) = rx.recv() {
         let mut paths = vec![first];
         let deadline = Instant::now() + Duration::from_millis(WATCH_DEBOUNCE_MS);
@@ -777,7 +968,11 @@ fn debounce_loop(weak: Weak<Inner>, rx: mpsc::Receiver<PathBuf>) {
             }
         }
         if let Some(inner) = weak.upgrade() {
+            let seen = watch_events(&inner, &root);
             apply_fs_changes(&inner, &paths);
+            let mut states = inner.watch_state.lock().unwrap_or_else(|e| e.into_inner());
+            let state = states.entry(root.clone()).or_default();
+            state.applied = state.applied.max(seen);
         }
         if disconnected {
             break;
@@ -917,6 +1112,19 @@ fn query_index(
         }
         sql.push(')');
     }
+    // 名称层面的可见性规则直接下推到 SQL，避免把整行（含正文）取出来再丢弃。
+    sql.push_str(" AND d.name NOT LIKE '%.fkfinder-tmp'");
+    if options.hide_system_files {
+        sql.push_str(
+            " AND d.name COLLATE NOCASE NOT IN ('\''.DS_Store'\'', '\''Thumbs.db'\'', '\''desktop.ini'\'', '\''.Spotlight-V100'\'', '\''.Trashes'\'', '\''.fseventsd'\'', '\''.localized'\'')",
+        );
+    }
+    if options.hide_dot_files {
+        sql.push_str(" AND (d.is_directory = 1 OR substr(d.name, 1, 1) <> '\''.'\'')");
+    }
+    if options.hide_dot_folders {
+        sql.push_str(" AND (d.is_directory = 0 OR substr(d.name, 1, 1) <> '\''.'\'')");
+    }
     let exact = query.name_terms.join(" ");
     let first = query.name_terms.first().cloned().unwrap_or_default();
     sql.push_str(
@@ -933,6 +1141,7 @@ fn query_index(
     let mut rows = stmt
         .query(params_from_iter(params.iter()))
         .map_err(db_err)?;
+    let library = query::home_library();
     let mut hits = Vec::new();
     while let Some(row) = rows.next().map_err(db_err)? {
         let path: String = row.get(0).map_err(db_err)?;
@@ -945,6 +1154,7 @@ fn query_index(
             &name,
             is_directory != 0,
             root_normalized.as_deref(),
+            library.as_deref(),
         ) {
             continue;
         }
@@ -1062,7 +1272,7 @@ fn snapshot(
 
 impl SearchIndex for SqliteSearch {
     fn index_directory(&self, root: &str) -> Result<SearchStatus, AppError> {
-        scan_root(&self.inner, root, None, &mut |_| {})
+        scan_root(&self.inner, root, None, false, &mut |_| {})
     }
 
     fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>, AppError> {
@@ -1149,7 +1359,7 @@ impl SearchIndex for SqliteSearch {
                 });
             }
         };
-        let result = scan_root(&self.inner, &target, Some(request_id), &mut progress);
+        let result = scan_root(&self.inner, &target, Some(request_id), true, &mut progress);
         let cancelled = is_cancelled(&self.inner, request_id);
         self.inner
             .cancelled
@@ -1190,12 +1400,17 @@ impl SearchIndex for SqliteSearch {
         };
         let row = build_row(&self.inner, basic, 0);
         let conn = self.inner.conn.lock().unwrap_or_else(|e| e.into_inner());
-        upsert_row(&conn, &row, self.inner.fts_enabled)
+        upsert_row(&conn, &row, self.inner.fts_enabled, true)
     }
 
     fn clear(&self) -> Result<(), AppError> {
         self.inner
             .watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.inner
+            .watch_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();

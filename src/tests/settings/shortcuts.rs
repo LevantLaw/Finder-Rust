@@ -28,7 +28,6 @@ fn default_definitions_cover_expected_actions_without_conflicts() {
     let list = manager.list_shortcuts().unwrap();
     for id in [
         "search.page",
-        "search.global",
         "nav.path",
         "nav.home",
         "file.copyPath",

@@ -57,22 +57,16 @@ impl FinderApp {
         self.latest_op.insert(OpSlot::Disk, op_id);
         let services = Arc::clone(&self.shared.services);
         let sink = Arc::clone(&self.shared.sink);
+        let detect_container_mounts = self.container_mounts_enabled;
         let _ = thread::Builder::new()
             .name("finder-tools".into())
             .spawn(move || {
+                if detect_container_mounts {
+                    let mounts = crate::logic::sidebar::detect_container_mounts();
+                    sink.send(AppEvent::ContainerMountsLoaded { mounts });
+                }
                 let result = services.disk_list();
                 sink.send(AppEvent::DiskListLoaded { op_id, result });
-            });
-    }
-
-    /// 后台探测容器运行时（会 fork `pgrep`），结果经事件回传，避免占用 UI 线程。
-    pub(super) fn spawn_container_mounts_load(&mut self) {
-        let sink = Arc::clone(&self.shared.sink);
-        let _ = thread::Builder::new()
-            .name("finder-tools".into())
-            .spawn(move || {
-                let mounts = crate::logic::sidebar::detect_container_mounts();
-                sink.send(AppEvent::ContainerMountsLoaded { mounts });
             });
     }
 
@@ -98,7 +92,12 @@ impl FinderApp {
     /// 工具页交互处理：服务调用放后台线程，状态变化集中在 `pump`。
     pub(super) fn handle_tools_action(&mut self, action: ToolsAction) {
         match action {
-            ToolsAction::SetTab(tab) => self.tools.tab = tab,
+            ToolsAction::SetTab(tab) => {
+                self.tools.tab = tab;
+                self.tools.selected_disk = None;
+            }
+            ToolsAction::SelectDisk(path) => self.tools.selected_disk = Some(path),
+            ToolsAction::BackToDisks => self.tools.selected_disk = None,
             ToolsAction::Close => self.leave_workspace(),
             ToolsAction::Refresh => match self.tools.tab {
                 ToolsTab::Disks => self.spawn_disk_load(),

@@ -418,14 +418,16 @@ const IMAGE_EXT: &[&str] = &[
 ];
 const MOVIE_EXT: &[&str] = &[".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv"];
 const AUDIO_EXT: &[&str] = &[".mp3", ".wav", ".flac", ".aac", ".m4a", ".wma"];
-const DOC_EXT: &[&str] = &[".doc", ".docx", ".txt", ".rtf", ".odt", ".pages"];
+const WORD_EXT: &[&str] = &[".doc", ".docx", ".rtf", ".odt", ".pages"];
+const TEXT_EXT: &[&str] = &[".txt"];
+const MARKDOWN_EXT: &[&str] = &[".md", ".markdown", ".mdx"];
 const SHEET_EXT: &[&str] = &[".xls", ".xlsx", ".csv", ".numbers"];
+const SLIDES_EXT: &[&str] = &[".ppt", ".pptx", ".key", ".odp"];
 const ARCHIVE_EXT: &[&str] = &[
     ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".tgz", ".tbz", ".tbz2", ".txz",
     ".tzst",
 ];
 const DISK_IMAGE_EXT: &[&str] = &[
-    ".dmg",
     ".iso",
     ".img",
     ".sparseimage",
@@ -435,13 +437,52 @@ const DISK_IMAGE_EXT: &[&str] = &[
     ".vmdk",
     ".qcow2",
 ];
-const INSTALLER_EXT: &[&str] = &[".pkg", ".mpkg", ".msi", ".deb", ".rpm", ".apk", ".ipa"];
+const INSTALLER_EXT: &[&str] = &[
+    ".dmg", ".pkg", ".mpkg", ".msi", ".deb", ".rpm", ".apk", ".ipa",
+];
 const SOURCE_EXT: &[&str] = &[
-    ".cs", ".js", ".ts", ".py", ".java", ".cpp", ".h", ".go", ".rs", ".swift", ".kt",
+    ".cs", ".js", ".ts", ".py", ".java", ".cpp", ".h", ".go", ".rs", ".swift", ".kt", ".css",
+    ".scss", ".less",
 ];
-const DEV_EXT: &[&str] = &[
-    ".html", ".css", ".json", ".xml", ".yaml", ".yml", ".toml", ".md",
+const WEB_EXT: &[&str] = &[".html", ".htm", ".xhtml", ".mhtml", ".mht", ".webarchive"];
+const DATA_EXT: &[&str] = &[".json", ".jsonl", ".ndjson", ".geojson", ".xml"];
+const CONFIG_EXT: &[&str] = &[
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".properties",
+    ".plist",
 ];
+
+/// 类型分组的五大类顺序：位置与应用、文档、多媒体、压缩与安装、开发与其他。
+/// 大类顺序固定，类内按当前界面语言的分组显示名排序；「开发与其他」细分
+/// 网页文件、源代码、数据文件、配置文件和「其他」。
+const TYPE_CATEGORIES: &[&[&str]] = &[
+    &["folder", "system_apps", "user_apps"],
+    &["pdf", "word", "spreadsheet", "slides", "markdown", "text"],
+    &["image", "movie", "audio"],
+    &["archive", "installer", "disk_image"],
+    &["web", "source", "data", "config", "other"],
+];
+
+fn type_category_rank(key: &str) -> i32 {
+    TYPE_CATEGORIES
+        .iter()
+        .position(|category| category.contains(&key))
+        .unwrap_or(TYPE_CATEGORIES.len() - 1) as i32
+}
+
+fn type_group_subrank(key: &str) -> i32 {
+    match key {
+        "folder" => 0,
+        "system_apps" => 1,
+        "user_apps" => 2,
+        _ => 0,
+    }
+}
 
 fn is_app(entry: &FileEntry) -> bool {
     is_folder(entry) && entry.name.to_lowercase().ends_with(".app")
@@ -472,20 +513,30 @@ fn type_group_key(entry: &FileEntry) -> &'static str {
         "audio"
     } else if ext == ".pdf" {
         "pdf"
-    } else if DOC_EXT.contains(&ext) {
-        "document"
+    } else if MARKDOWN_EXT.contains(&ext) {
+        "markdown"
+    } else if TEXT_EXT.contains(&ext) {
+        "text"
+    } else if WORD_EXT.contains(&ext) {
+        "word"
     } else if SHEET_EXT.contains(&ext) {
         "spreadsheet"
+    } else if SLIDES_EXT.contains(&ext) {
+        "slides"
     } else if ARCHIVE_EXT.contains(&ext) {
         "archive"
-    } else if DISK_IMAGE_EXT.contains(&ext) {
-        "disk_image"
     } else if INSTALLER_EXT.contains(&ext) {
         "installer"
+    } else if DISK_IMAGE_EXT.contains(&ext) {
+        "disk_image"
+    } else if WEB_EXT.contains(&ext) {
+        "web"
     } else if SOURCE_EXT.contains(&ext) {
         "source"
-    } else if DEV_EXT.contains(&ext) {
-        "dev"
+    } else if DATA_EXT.contains(&ext) {
+        "data"
+    } else if CONFIG_EXT.contains(&ext) {
+        "config"
     } else {
         "other"
     }
@@ -598,23 +649,14 @@ fn group_key(
     }
 }
 
-/// 分组顺序受「文件夹/文件优先」影响。
+/// 分组顺序：类型分组先按五大类，再在类内按显示名排序；
+/// 「文件夹/文件优先」只调整文件夹组的位置。
 fn group_rank(key: &str, field: GroupField, priority: SortPriority) -> i32 {
     match field {
-        GroupField::Type => match priority {
-            SortPriority::Folders => match key {
-                "folder" => 0,
-                "system_apps" => 1,
-                "user_apps" => 2,
-                _ => 3,
-            },
-            SortPriority::Files => match key {
-                "folder" => 3,
-                "system_apps" => 0,
-                "user_apps" => 1,
-                _ => 2,
-            },
-            SortPriority::None => 0,
+        GroupField::Type => match (priority, key) {
+            (SortPriority::Folders, "folder") => -1,
+            (SortPriority::Files, "folder") => TYPE_CATEGORIES.len() as i32,
+            _ => type_category_rank(key),
         },
         GroupField::Modified => DATE_GROUPS
             .iter()
@@ -640,9 +682,15 @@ fn group_rank(key: &str, field: GroupField, priority: SortPriority) -> i32 {
 }
 
 /// 分组只依赖已经排好序的条目，组内顺序与组间顺序保持一致。
+/// 类型分组先按五大类排列，类内按 `group_label` 返回的显示名排序。
 ///
 /// `now_ms` 对应 TS 的 `now = new Date()` 参数（本地时间毫秒）。
-pub fn group_entries(sorted: &[FileEntry], settings: SortSettings, now_ms: i64) -> Vec<EntryGroup> {
+pub fn group_entries(
+    sorted: &[FileEntry],
+    settings: SortSettings,
+    now_ms: i64,
+    group_label: impl Fn(&str) -> String,
+) -> Vec<EntryGroup> {
     if settings.group_field == GroupField::None {
         return vec![EntryGroup {
             key: String::new(),
@@ -669,16 +717,38 @@ pub fn group_entries(sorted: &[FileEntry], settings: SortSettings, now_ms: i64) 
             });
         }
     }
+    let labels: Vec<String> = if settings.group_field == GroupField::Type {
+        groups.iter().map(|group| group_label(&group.key)).collect()
+    } else {
+        Vec::new()
+    };
     let mut order: Vec<usize> = (0..groups.len()).collect();
-    order.sort_by_key(|&index| {
-        (
-            group_rank(
-                &groups[index].key,
-                settings.group_field,
-                settings.sort_priority,
-            ),
-            index,
+    order.sort_by(|&left, &right| {
+        group_rank(
+            &groups[left].key,
+            settings.group_field,
+            settings.sort_priority,
         )
+        .cmp(&group_rank(
+            &groups[right].key,
+            settings.group_field,
+            settings.sort_priority,
+        ))
+        .then_with(|| {
+            if settings.group_field == GroupField::Type {
+                type_group_subrank(&groups[left].key).cmp(&type_group_subrank(&groups[right].key))
+            } else {
+                Ordering::Equal
+            }
+        })
+        .then_with(|| {
+            if settings.group_field == GroupField::Type {
+                compare_ci(&labels[left], &labels[right])
+            } else {
+                Ordering::Equal
+            }
+        })
+        .then_with(|| left.cmp(&right))
     });
     let mut out = Vec::with_capacity(groups.len());
     for index in order {
@@ -695,13 +765,18 @@ const GROUP_LABEL_KEYS: &[(&str, &str)] = &[
     ("movie", "ui.393"),
     ("audio", "ui.394"),
     ("pdf", "ui.395"),
-    ("document", "ui.396"),
+    ("word", "group.word"),
+    ("text", "group.text"),
+    ("markdown", "group.markdown"),
+    ("slides", "group.slides"),
     ("spreadsheet", "ui.397"),
-    ("archive", "ui.398"),
-    ("disk_image", "disk.image"),
+    ("archive", "group.archive"),
+    ("disk_image", "group.disk_image"),
     ("installer", "group.installer"),
+    ("web", "group.web"),
     ("source", "ui.399"),
-    ("dev", "ui.400"),
+    ("data", "group.data"),
+    ("config", "group.config"),
     ("other", "ui.401"),
     ("future", "ui.378"),
     ("today", "ui.379"),
@@ -836,6 +911,33 @@ mod tests {
         entries.iter().map(|e| e.name.as_str()).collect()
     }
 
+    fn zh_group_label(key: &str) -> String {
+        match key {
+            "folder" => "文件夹",
+            "system_apps" => "系统应用",
+            "user_apps" => "用户应用",
+            "image" => "图像",
+            "movie" => "影片",
+            "audio" => "音频",
+            "pdf" => "PDF 文档",
+            "word" => "Word 文档",
+            "text" => "文本文件",
+            "markdown" => "Markdown 文档",
+            "slides" => "幻灯片",
+            "spreadsheet" => "电子表格",
+            "archive" => "压缩文件",
+            "disk_image" => "镜像文件",
+            "installer" => "安装包",
+            "source" => "源代码",
+            "web" => "网页文件",
+            "data" => "数据文件",
+            "config" => "配置文件",
+            "other" => "其他",
+            _ => key,
+        }
+        .to_owned()
+    }
+
     #[test]
     fn sort_entries_default_name_asc_folders_first() {
         let items = vec![
@@ -959,7 +1061,7 @@ mod tests {
             ..DEFAULT_SORT
         };
         let now = 0;
-        let groups = group_entries(&sorted, folders, now);
+        let groups = group_entries(&sorted, folders, now, zh_group_label);
         let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
         assert_eq!(keys, vec!["folder", "pdf", "image", "other"]);
         assert_eq!(group_label_key("folder"), "ui.020");
@@ -969,7 +1071,7 @@ mod tests {
             sort_priority: SortPriority::Files,
             ..folders
         };
-        let groups = group_entries(&sorted, files, now);
+        let groups = group_entries(&sorted, files, now, zh_group_label);
         let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
         assert_eq!(keys, vec!["pdf", "image", "other", "folder"]);
     }
@@ -990,7 +1092,7 @@ mod tests {
             sort_priority: SortPriority::Folders,
             ..DEFAULT_SORT
         };
-        let groups = group_entries(&sorted, settings, 0);
+        let groups = group_entries(&sorted, settings, 0, zh_group_label);
         let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
         assert_eq!(keys, vec!["folder", "system_apps", "user_apps"]);
         let system = groups
@@ -999,6 +1101,158 @@ mod tests {
             .expect("system_apps group");
         assert_eq!(names(&system.entries), vec!["Mail.app", "Terminal.app"]);
         assert_eq!(group_label_key("system_apps"), "group.system_apps");
+    }
+
+    #[test]
+    fn group_entries_by_type_splits_documents_slides_and_installers() {
+        let sorted = vec![
+            entry("a.md", EntryKind::File, 0.0, 0.0),
+            entry("b.txt", EntryKind::File, 0.0, 0.0),
+            entry("c.docx", EntryKind::File, 0.0, 0.0),
+            entry("d.pptx", EntryKind::File, 0.0, 0.0),
+            entry("e.xlsx", EntryKind::File, 0.0, 0.0),
+            entry("f.zip", EntryKind::File, 0.0, 0.0),
+            entry("g.dmg", EntryKind::File, 0.0, 0.0),
+            entry("h.iso", EntryKind::File, 0.0, 0.0),
+        ];
+        let settings = SortSettings {
+            group_field: GroupField::Type,
+            sort_priority: SortPriority::Folders,
+            ..DEFAULT_SORT
+        };
+        let groups = group_entries(&sorted, settings, 0, zh_group_label);
+        let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "markdown",
+                "word",
+                "slides",
+                "text",
+                "spreadsheet",
+                "archive",
+                "installer",
+                "disk_image"
+            ]
+        );
+        assert_eq!(group_label_key("markdown"), "group.markdown");
+        assert_eq!(group_label_key("text"), "group.text");
+        assert_eq!(group_label_key("word"), "group.word");
+        assert_eq!(group_label_key("slides"), "group.slides");
+        assert_eq!(group_label_key("archive"), "group.archive");
+        assert_eq!(group_label_key("disk_image"), "group.disk_image");
+        let installer = groups
+            .iter()
+            .find(|group| group.key == "installer")
+            .expect("installer group");
+        assert_eq!(names(&installer.entries), vec!["g.dmg"]);
+    }
+
+    #[test]
+    fn group_entries_by_type_uses_five_categories_then_group_names() {
+        let mut system_app = entry("Mail.app", EntryKind::Directory, 0.0, 0.0);
+        system_app.path = "/System/Applications/Mail.app".to_string();
+        let mut user_app = entry("Safari.app", EntryKind::Directory, 0.0, 0.0);
+        user_app.path = "/Applications/Safari.app".to_string();
+        let sorted = vec![
+            entry("a.zip", EntryKind::File, 0.0, 0.0),
+            entry("b.iso", EntryKind::File, 0.0, 0.0),
+            entry("c.rs", EntryKind::File, 0.0, 0.0),
+            entry("d.png", EntryKind::File, 0.0, 0.0),
+            entry("e.pdf", EntryKind::File, 0.0, 0.0),
+            entry("f.md", EntryKind::File, 0.0, 0.0),
+            entry("g.mp3", EntryKind::File, 0.0, 0.0),
+            entry("h.dmg", EntryKind::File, 0.0, 0.0),
+            entry("i.docx", EntryKind::File, 0.0, 0.0),
+            entry("j.txt", EntryKind::File, 0.0, 0.0),
+            entry("k.pptx", EntryKind::File, 0.0, 0.0),
+            entry("l.xlsx", EntryKind::File, 0.0, 0.0),
+            entry("m.mp4", EntryKind::File, 0.0, 0.0),
+            entry("n.html", EntryKind::File, 0.0, 0.0),
+            entry("o.unknown", EntryKind::File, 0.0, 0.0),
+            entry("p.json", EntryKind::File, 0.0, 0.0),
+            entry("q", EntryKind::Directory, 0.0, 0.0),
+            entry("r.toml", EntryKind::File, 0.0, 0.0),
+            system_app,
+            user_app,
+        ];
+        let settings = SortSettings {
+            group_field: GroupField::Type,
+            sort_priority: SortPriority::Folders,
+            ..DEFAULT_SORT
+        };
+        let groups = group_entries(&sorted, settings, 0, zh_group_label);
+        let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "folder",
+                "system_apps",
+                "user_apps",
+                "markdown",
+                "pdf",
+                "word",
+                "slides",
+                "text",
+                "spreadsheet",
+                "image",
+                "movie",
+                "audio",
+                "archive",
+                "installer",
+                "disk_image",
+                "other",
+                "data",
+                "source",
+                "web",
+                "config",
+            ]
+        );
+    }
+
+    #[test]
+    fn group_entries_by_type_splits_web_data_and_config() {
+        let sorted = vec![
+            entry("index.html", EntryKind::File, 0.0, 0.0),
+            entry("saved.mhtml", EntryKind::File, 0.0, 0.0),
+            entry("data.json", EntryKind::File, 0.0, 0.0),
+            entry("settings.toml", EntryKind::File, 0.0, 0.0),
+            entry("style.css", EntryKind::File, 0.0, 0.0),
+            entry("table.csv", EntryKind::File, 0.0, 0.0),
+        ];
+        let settings = SortSettings {
+            group_field: GroupField::Type,
+            sort_priority: SortPriority::Folders,
+            ..DEFAULT_SORT
+        };
+        let groups = group_entries(&sorted, settings, 0, zh_group_label);
+        let keys: Vec<&str> = groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, vec!["spreadsheet", "data", "source", "web", "config"]);
+        let web = groups
+            .iter()
+            .find(|group| group.key == "web")
+            .expect("web group");
+        assert_eq!(names(&web.entries), vec!["index.html", "saved.mhtml"]);
+        let data = groups
+            .iter()
+            .find(|group| group.key == "data")
+            .expect("data group");
+        assert_eq!(names(&data.entries), vec!["data.json"]);
+        let config = groups
+            .iter()
+            .find(|group| group.key == "config")
+            .expect("config group");
+        assert_eq!(names(&config.entries), vec!["settings.toml"]);
+        let source = groups
+            .iter()
+            .find(|group| group.key == "source")
+            .expect("source group");
+        assert_eq!(names(&source.entries), vec!["style.css"]);
+        let sheet = groups
+            .iter()
+            .find(|group| group.key == "spreadsheet")
+            .expect("spreadsheet group");
+        assert_eq!(names(&sheet.entries), vec!["table.csv"]);
     }
 
     #[test]
@@ -1014,7 +1268,7 @@ mod tests {
             group_field: GroupField::Modified,
             ..DEFAULT_SORT
         };
-        let keys: Vec<String> = group_entries(&items, by_modified, now_ms)
+        let keys: Vec<String> = group_entries(&items, by_modified, now_ms, zh_group_label)
             .into_iter()
             .map(|g| g.key)
             .collect();
@@ -1024,7 +1278,7 @@ mod tests {
             group_field: GroupField::Size,
             ..DEFAULT_SORT
         };
-        let keys: Vec<String> = group_entries(&items, by_size, now_ms)
+        let keys: Vec<String> = group_entries(&items, by_size, now_ms, zh_group_label)
             .into_iter()
             .map(|g| g.key)
             .collect();
@@ -1034,7 +1288,7 @@ mod tests {
             group_field: GroupField::None,
             ..DEFAULT_SORT
         };
-        let keys: Vec<String> = group_entries(&items, none, now_ms)
+        let keys: Vec<String> = group_entries(&items, none, now_ms, zh_group_label)
             .into_iter()
             .map(|g| g.key)
             .collect();

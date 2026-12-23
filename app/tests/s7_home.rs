@@ -56,6 +56,14 @@ impl Fixture {
             previous_thumbs,
         }
     }
+
+    fn home_label(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 impl Drop for Fixture {
@@ -104,7 +112,7 @@ fn setup(name: &str) -> (Fixture, Harness<FinderApp>) {
     let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
     // 启动默认打开设置里的起始路径（默认下载目录），先回 home 再开始用例。
     harness.frame();
-    harness.click(Role::Link, "Home");
+    harness.click(Role::Link, &fixture.home_label());
     wait_for(&mut harness, "home listing", |harness| {
         harness.find(Role::Label, "alpha.txt").is_some()
     });

@@ -66,6 +66,12 @@ pub trait DirectoryListing: Send + Sync {
         });
         Ok(())
     }
+
+    /// 按绝对路径读取单个条目（含图标分类）；路径不存在或不可读时返回 \`None\`。
+    fn entry_for_path(&self, path: &str) -> Option<FileEntry> {
+        let _ = path;
+        None
+    }
 }
 
 /// 长任务取消：按 `requestId` 登记与查询取消状态。

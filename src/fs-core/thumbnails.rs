@@ -650,73 +650,11 @@ fn run_quicklook(path: &str, max_edge: u32, temp_dir: &Path, staging: &Path) -> 
 }
 
 fn is_raster_image_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "jpg"
-            | "jpeg"
-            | "jpe"
-            | "png"
-            | "apng"
-            | "gif"
-            | "bmp"
-            | "dib"
-            | "tiff"
-            | "tif"
-            | "webp"
-            | "heic"
-            | "heif"
-            | "heics"
-            | "heifs"
-            | "avif"
-            | "avifs"
-            | "jxl"
-            | "jp2"
-            | "j2k"
-            | "jpf"
-            | "jpx"
-            | "ppm"
-            | "pgm"
-            | "pbm"
-            | "pnm"
-            | "pam"
-            | "tga"
-            | "dds"
-            | "ico"
-            | "icns"
-            | "3fr"
-            | "arw"
-            | "bay"
-            | "cr2"
-            | "cr3"
-            | "crw"
-            | "dcr"
-            | "dng"
-            | "erf"
-            | "fff"
-            | "gpr"
-            | "iiq"
-            | "k25"
-            | "kdc"
-            | "mef"
-            | "mos"
-            | "mrw"
-            | "nef"
-            | "nrw"
-            | "orf"
-            | "pef"
-            | "raf"
-            | "raw"
-            | "rw2"
-            | "rwl"
-            | "sr2"
-            | "srf"
-            | "srw"
-            | "x3f"
-    )
+    contracts::is_raster_image_extension(ext)
 }
 
 fn is_svg_ext(ext: &str) -> bool {
-    matches!(ext, "svg" | "svgz")
+    contracts::is_svg_image_extension(ext)
 }
 
 fn is_audio_ext(ext: &str) -> bool {

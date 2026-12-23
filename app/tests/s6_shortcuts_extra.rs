@@ -146,6 +146,19 @@ fn shortcut_copy_path_copies_selected_real_path() {
 }
 
 #[test]
+fn copy_path_shows_a_toast() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("copy-path-toast");
+    harness.click(Role::Label, "alpha.txt");
+    harness.frame();
+    harness.shortcut(Shortcut::parse("cmd-shift-c").unwrap());
+    let copied = tr0("ui.runtime.107");
+    wait_for(&mut harness, "copy path toast", |harness| {
+        harness.find(Role::Status, &copied).is_some()
+    });
+}
+
+#[test]
 fn shortcut_new_file_creates_untitled_and_selects_it() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (fixture, mut harness) = setup("new-file");
@@ -225,15 +238,15 @@ fn new_command_recording_checks_conflicts_and_takes_effect() {
         !harness.app.settings_conflict_open()
     });
 
-    // 录制成 search.global 的别名 cmd+shift+f → 同样识别为冲突。
+    // 录制成 file.copyPath 的别名 cmd+shift+c → 同样识别为冲突。
     harness.frame();
     harness.click(Role::Button, new_file_row);
     harness.frame();
     assert!(harness.app.settings_is_recording());
-    harness.shortcut(Shortcut::parse("cmd-shift-f").unwrap());
+    harness.shortcut(Shortcut::parse("cmd-shift-c").unwrap());
     wait_for(
         &mut harness,
-        "conflict with search.global alias",
+        "conflict with file.copyPath alias",
         |harness| harness.app.settings_conflict_open(),
     );
     wait_for(&mut harness, "cancel button", |harness| {
@@ -278,4 +291,75 @@ fn new_command_recording_checks_conflicts_and_takes_effect() {
     wait_for(&mut harness, "new file via rebound shortcut", |harness| {
         harness.find(Role::Label, &name).is_some()
     });
+}
+
+#[test]
+fn type_search_and_escape_ignore_text_input_focus_and_workspace() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s6x-type-search-guard");
+    let alpha = fixture.root.join("alpha.txt");
+    let zebra = fixture.root.join("zebra.txt");
+    std::fs::write(&alpha, b"a").unwrap();
+    std::fs::write(&zebra, b"z").unwrap();
+
+    // 重新加载以看到新文件并选中 alpha.txt。
+    harness.shortcut(Shortcut::parse("cmd-r").unwrap());
+    wait_for(&mut harness, "zebra visible", |harness| {
+        harness.find(Role::Label, "zebra.txt").is_some()
+    });
+    harness.click(Role::Label, "alpha.txt");
+    wait_for(&mut harness, "alpha selected", |harness| {
+        harness
+            .app
+            .selected_paths()
+            .iter()
+            .any(|path| path == &alpha.to_string_lossy())
+    });
+
+    // 场景 1：信息面板打开并聚焦标签输入框时，输入 z 与按 Esc 不应改选或清空窗格选择。
+    harness.shortcut(Shortcut::parse("cmd-i").unwrap());
+    let tag_input_label = tr0("ui-582");
+    wait_for(&mut harness, "info tag input visible", |harness| {
+        harness.find(Role::ComboBox, &tag_input_label).is_some()
+    });
+    harness.click(Role::ComboBox, &tag_input_label);
+    harness.frame();
+    harness.type_text("z");
+    harness.frame();
+    assert_eq!(
+        harness.app.selected_paths(),
+        vec![alpha.to_string_lossy().into_owned()],
+        "typing in focused text input must not trigger pane type-search"
+    );
+    harness.key(cpui::Key::Escape);
+    harness.frame();
+    assert_eq!(
+        harness.app.selected_paths(),
+        vec![alpha.to_string_lossy().into_owned()],
+        "Escape in focused text input must not clear pane selection"
+    );
+
+    // 场景 2：切到工作台页面（工具）时，打字和 Esc 不应影响后台窗格。
+    harness.shortcut(Shortcut::parse("cmd-i").unwrap());
+    harness.frame();
+    let tools_nav = tr0("toolbar.more.tools");
+    wait_for(&mut harness, "tools sidebar item", |harness| {
+        harness.find(Role::Link, &tools_nav).is_some()
+            || harness.find(Role::Button, &tools_nav).is_some()
+    });
+    if harness.find(Role::Link, &tools_nav).is_some() {
+        harness.click(Role::Link, &tools_nav);
+    } else {
+        harness.click(Role::Button, &tools_nav);
+    }
+    harness.frame();
+    harness.type_text("z");
+    harness.frame();
+    harness.key(cpui::Key::Escape);
+    harness.frame();
+    assert_eq!(
+        harness.app.selected_paths(),
+        vec![alpha.to_string_lossy().into_owned()],
+        "workspace page must suppress background pane type-search and Escape"
+    );
 }

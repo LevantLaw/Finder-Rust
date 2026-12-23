@@ -31,6 +31,8 @@ pub const FONT_FAMILY_KEY: &str = "font_family";
 pub const FONT_UI_SIZE_KEY: &str = "ui_font_size_px";
 /// 图标名称大小（像素）。
 pub const FONT_ICON_LABEL_SIZE_KEY: &str = "icon_label_size_px";
+/// 窗格内文件名字号（像素）。
+pub const FONT_PANE_SIZE_KEY: &str = "pane_font_size_px";
 pub const DEFAULT_UI_FONT_SIZE: u32 = 13;
 pub const DEFAULT_ICON_LABEL_SIZE: u32 = 12;
 pub const MIN_UI_FONT_SIZE: u32 = 10;
@@ -73,6 +75,19 @@ pub fn resolve_icon_label_size(
     match parse_px(stored) {
         Some(value) => clamp_icon_label_size(value),
         None => resolve_font_size_tier(tier_stored, legacy_pt, legacy_preset).sm_size() as u32,
+    }
+}
+
+/// 读取窗格字号；没有新键时按旧字号档位换算。
+pub fn resolve_pane_font_size(
+    stored: Option<&str>,
+    tier_stored: Option<&str>,
+    legacy_pt: Option<&str>,
+    legacy_preset: Option<&str>,
+) -> u32 {
+    match parse_px(stored) {
+        Some(value) => clamp_ui_font_size(value),
+        None => resolve_font_size_tier(tier_stored, legacy_pt, legacy_preset).body_size() as u32,
     }
 }
 
@@ -381,6 +396,17 @@ mod tests {
         assert_eq!(FontSizeTier::Standard.title_size(), 15.0);
         assert_eq!(FontSizeTier::XLarge.title_size(), 18.0);
         assert_eq!(FontSizeTier::Small.label_key(), "settings.font-size-small");
+    }
+
+    #[test]
+    fn pane_font_size_resolves_and_clamps() {
+        assert_eq!(resolve_pane_font_size(None, None, None, None), 13);
+        assert_eq!(resolve_pane_font_size(None, Some("large"), None, None), 14);
+        assert_eq!(resolve_pane_font_size(Some("18"), None, None, None), 18);
+        assert_eq!(
+            resolve_pane_font_size(Some("99"), None, None, None),
+            MAX_UI_FONT_SIZE
+        );
     }
 
     #[test]

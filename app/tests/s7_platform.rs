@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use contracts::{BridgeStatus, SandboxStatus};
+use contracts::BridgeStatus;
 use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
-use finder_desktop::i18n::{tr, tr0};
+use finder_desktop::i18n::tr0;
 use finder_desktop::shortcuts::build_keymap;
 use finder_desktop::state::{AppEvent, ChooseFolderPurpose, PanelMode};
 use finder_desktop::ui::FinderApp;
@@ -131,18 +131,18 @@ fn open_settings(harness: &mut Harness<FinderApp>) {
     });
 }
 
-/// 设置通用页很长，滚动直到出现目标控件。
-fn scroll_to_button(harness: &mut Harness<FinderApp>, name: &str) -> bool {
+/// 设置通用页很长，滚动直到出现目标开关。
+fn scroll_to_switch(harness: &mut Harness<FinderApp>, name: &str) -> bool {
     // 设置 sheet 的滚动视口大约在 y 70..872，只有中心点落在里面的控件才能点到。
     let in_window = |element: &cpui_test::Element| {
         let rect = element.rect();
         let center = rect.y + rect.h / 2.0;
         (70.0..=860.0).contains(&center)
     };
-    for _ in 0..14 {
+    for _ in 0..20 {
         harness.frame();
         if harness
-            .find(Role::Button, name)
+            .find(Role::Switch, name)
             .is_some_and(|element| in_window(&element))
         {
             return true;
@@ -150,7 +150,7 @@ fn scroll_to_button(harness: &mut Harness<FinderApp>, name: &str) -> bool {
         harness.scroll_at((650.0, 420.0), 0.0, 140.0);
     }
     harness
-        .find(Role::Button, name)
+        .find(Role::Switch, name)
         .is_some_and(|element| in_window(&element))
 }
 
@@ -195,104 +195,73 @@ fn bridge_helpers_env_enables_quicklook_and_keeps_executable_bits() {
 }
 
 #[test]
-fn sandbox_section_shows_status_and_revoke_confirm_reduces_list() {
+fn general_page_lists_macos_permissions_and_switch_opens_settings() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (_fixture, mut harness) = setup("sandbox-revoke");
-    wait_for(&mut harness, "initial sandbox status", |harness| {
-        harness.app.sandbox_state().status.is_some() && !harness.app.sandbox_state().loading
-    });
-    let injected = SandboxStatus {
-        restricted: true,
-        authorized_roots: vec!["/tmp/finder-fake-authorized".into()],
-        unavailable_roots: vec!["/tmp/finder-fake-unavailable".into()],
-        restore_error: Some("bookmark denied".into()),
+    let (_no_open, _fixture, mut harness) = {
+        let no_open = EnvVarGuard::set("FINDER_RUST_NO_OPEN", "1");
+        let (fixture, harness) = setup("permissions-rows");
+        (no_open, fixture, harness)
     };
-    harness.app.debug_set_sandbox_status(injected);
     open_settings(&mut harness);
+    wait_for(&mut harness, "general page loaded", |harness| {
+        harness.find(Role::Label, &tr0("settings.system")).is_some()
+    });
 
-    let revoke_label = tr0("sandbox.revoke");
-    assert!(
-        scroll_to_button(&mut harness, &revoke_label),
-        "sandbox section should render in the General page"
-    );
-    for label in [
-        tr0("sandbox.title"),
-        tr0("sandbox.restricted"),
-        tr0("sandbox.authorized_roots"),
-        tr0("sandbox.unavailable_roots"),
-        "/tmp/finder-fake-authorized".to_owned(),
-        "/tmp/finder-fake-unavailable".to_owned(),
+    // 五项系统权限逐行出现，旧的「选择文件夹」入口已删除。
+    for key in [
+        "permissions.full_disk_access",
+        "permissions.accessibility",
+        "permissions.desktop",
+        "permissions.documents",
+        "permissions.downloads",
     ] {
+        let label = tr0(key);
+        assert!(
+            scroll_to_switch(&mut harness, &label),
+            "permission switch for {label:?} should render in the General page"
+        );
         assert!(
             harness.find(Role::Label, &label).is_some(),
-            "expected sandbox text {label:?}"
+            "expected permission label {label:?}"
         );
     }
-    let restore_error = tr("sandbox.restore_error", &["bookmark denied".to_owned()]);
-    assert!(
-        harness.all(Role::Alert).iter().any(|alert| alert
-            .node
-            .value()
-            .is_some_and(|value| value == restore_error)),
-        "expected restore error alert {restore_error:?}"
-    );
     assert!(harness
         .find(Role::Button, &tr0("sandbox.choose_folder"))
-        .is_some());
-    assert!(harness.find(Role::Button, &tr0("sandbox.retry")).is_some());
+        .is_none());
+    let hint = tr0("permissions.hint");
+    assert!(
+        harness.find(Role::Label, &hint).is_some(),
+        "expected permissions hint"
+    );
 
-    // 点撤销先弹确认框，确认后才调用服务并刷新列表。
-    harness.click(Role::Button, &revoke_label);
-    wait_for(&mut harness, "revoke confirm dialog", |harness| {
-        harness.find(Role::Button, &tr0("ui.070")).is_some()
+    // 点「辅助功能」开关：跳转请求被记录，对应系统设置深链接。
+    let accessibility = tr0("permissions.accessibility");
+    harness.click(Role::Switch, &accessibility);
+    wait_for(&mut harness, "permission open recorded", |harness| {
+        harness.app.last_opened_permission()
+            == Some(finder_desktop::permissions::PermissionKind::Accessibility)
     });
-    assert_eq!(
-        harness.app.sandbox_state().confirm_revoke.as_deref(),
-        Some("/tmp/finder-fake-authorized")
-    );
-    harness.click(Role::Button, &tr0("ui.070"));
-    wait_for(&mut harness, "authorized list shrinks", |harness| {
-        let state = harness.app.sandbox_state();
-        state.status.as_ref().is_some_and(|status| {
-            status.authorized_roots.is_empty() && status.unavailable_roots.is_empty()
-        }) && !state.loading
-    });
-    assert_eq!(
-        harness.app.sandbox_state().notice.as_deref(),
-        Some(tr0("sandbox.revoked").as_str())
-    );
 }
 
 #[test]
-fn sandbox_choose_cancel_changes_nothing() {
+fn directory_choose_cancel_changes_nothing() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (_fixture, mut harness) = setup("sandbox-cancel");
-    wait_for(&mut harness, "initial sandbox status", |harness| {
-        harness.app.sandbox_state().status.is_some() && !harness.app.sandbox_state().loading
-    });
-    let injected = SandboxStatus {
-        restricted: true,
-        authorized_roots: vec!["/tmp/finder-keep".into()],
-        unavailable_roots: vec![],
-        restore_error: None,
-    };
-    harness.app.debug_set_sandbox_status(injected.clone());
-    harness.app.debug_begin_choose(ChooseFolderPurpose::Sandbox);
+    let (_fixture, mut harness) = setup("choose-cancel");
+    harness
+        .app
+        .debug_begin_choose(ChooseFolderPurpose::LocalSendReceiveDir);
+    let before = harness.app.setting_value("localsend_receive_directory");
     harness.app.debug_send_event(AppEvent::FolderChosen {
         op_id: 0,
-        purpose: ChooseFolderPurpose::Sandbox,
+        purpose: ChooseFolderPurpose::LocalSendReceiveDir,
         result: Ok(None),
     });
     harness.frame();
     assert_eq!(harness.app.debug_pending_choose(), None);
-    let state = harness.app.sandbox_state();
-    assert_eq!(state.status.as_ref(), Some(&injected));
-    assert!(!state.loading && !state.busy);
-    assert!(state.error.is_none() && state.notice.is_none());
-    // 多走几帧，确认没有迟到的刷新覆盖状态。
-    harness.frame();
-    harness.frame();
-    assert_eq!(harness.app.sandbox_state().status.as_ref(), Some(&injected));
+    assert_eq!(
+        harness.app.setting_value("localsend_receive_directory"),
+        before
+    );
 }
 
 #[test]

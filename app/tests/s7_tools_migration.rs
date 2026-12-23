@@ -403,3 +403,47 @@ fn migration_handle_action_is_reusable_and_busy_guarded() {
         !harness.app.migration_state().busy
     });
 }
+
+#[test]
+fn disk_overview_expands_to_detail_on_click() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("tools-disk-detail");
+    open_tools(&mut harness);
+    let disk = contracts::DiskInfo {
+        identity: "detail-vol".into(),
+        path: "/Volumes/DetailVol".into(),
+        name: "DetailVol".into(),
+        format: Some("APFS".into()),
+        device_identifier: Some("/dev/disk9s1".into()),
+        volume_uuid: Some("UUID-9".into()),
+        total_bytes: 500 * 1024 * 1024 * 1024,
+        free_bytes: 200 * 1024 * 1024 * 1024,
+        is_read_only: false,
+        is_external: true,
+        is_disk_image: false,
+        can_eject: true,
+        used_percent: 60.0,
+    };
+    harness.app.debug_set_tools_disks(vec![disk]);
+    harness.frame();
+    // 概览只显示名称与可用/总容量，详情字段（格式、设备标识、UUID）不出现。
+    wait_for(&mut harness, "disk overview", |harness| {
+        harness.find(Role::Label, "DetailVol").is_some()
+    });
+    assert!(
+        harness.find(Role::Label, &tr0("disk.format")).is_none(),
+        "detail fields should stay hidden in the overview"
+    );
+    // 点击一行进入详情。
+    harness.click(Role::Label, "DetailVol");
+    wait_for(&mut harness, "disk detail", |harness| {
+        harness.find(Role::Label, &tr0("disk.format")).is_some()
+            && harness.find(Role::Label, "/dev/disk9s1").is_some()
+    });
+    // 返回列表后详情字段消失。
+    harness.click(Role::Button, &tr0("disk.back"));
+    wait_for(&mut harness, "back to overview", |harness| {
+        harness.app.tools_state().selected_disk.is_none()
+            && harness.find(Role::Label, &tr0("disk.format")).is_none()
+    });
+}

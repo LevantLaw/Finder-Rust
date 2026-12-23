@@ -22,6 +22,10 @@ impl Context {
         self.handled.union(self.handling).covers(shortcut)
     }
 
+    pub(crate) fn text_claimed(&self) -> bool {
+        self.handled.union(self.handling).claims_text()
+    }
+
     /// Focuses a widget and builds again to apply it this frame. Key-driven focus shows the ring.
     pub(crate) fn request_focus(&mut self, id: Id, keyboard: bool) {
         // Skip if focused, else per-frame callers never idle or scroll away.

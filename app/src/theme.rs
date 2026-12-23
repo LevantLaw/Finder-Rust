@@ -99,10 +99,19 @@ pub fn read_font_size(store: &dyn SettingsStore) -> FontSizeTier {
     FontSizeTier::Standard
 }
 
-/// 从设置读取（界面字体大小，图标名称大小），单位像素；没有新键时按旧字号档位换算。
-pub fn read_font_sizes(store: &dyn SettingsStore) -> (u32, u32) {
+/// 各类文字的字号，单位像素。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontSizes {
+    pub ui: u32,
+    pub pane: u32,
+    pub icon_label: u32,
+}
+
+/// 从设置读取各类文字大小；没有新键时按旧字号档位换算。
+pub fn read_font_sizes(store: &dyn SettingsStore) -> FontSizes {
     use crate::logic::settings_model::{
-        resolve_icon_label_size, resolve_ui_font_size, FONT_ICON_LABEL_SIZE_KEY, FONT_UI_SIZE_KEY,
+        resolve_icon_label_size, resolve_pane_font_size, resolve_ui_font_size,
+        FONT_ICON_LABEL_SIZE_KEY, FONT_PANE_SIZE_KEY, FONT_UI_SIZE_KEY,
     };
     let read = |key: &str| store.get_setting(key).ok().flatten();
     let tier = read("font_size_tier");
@@ -120,7 +129,16 @@ pub fn read_font_sizes(store: &dyn SettingsStore) -> (u32, u32) {
         legacy_pt.as_deref(),
         legacy_preset.as_deref(),
     );
-    (ui, icon_label)
+    FontSizes {
+        ui,
+        pane: resolve_pane_font_size(
+            read(FONT_PANE_SIZE_KEY).as_deref(),
+            tier.as_deref(),
+            legacy_pt.as_deref(),
+            legacy_preset.as_deref(),
+        ),
+        icon_label,
+    }
 }
 
 /// 生成浅色与深色主题，正文大小按界面字体大小（像素）设置并覆盖标题/行高。
@@ -320,6 +338,38 @@ mod tests {
             ("font_size_pt".to_owned(), "18".to_owned()),
         ]));
         assert_eq!(read_font_size(&both), FontSizeTier::Small);
+    }
+
+    #[test]
+    fn read_font_sizes_reads_each_scope() {
+        let empty = FakeSettings(HashMap::new());
+        assert_eq!(
+            read_font_sizes(&empty),
+            FontSizes {
+                ui: 13,
+                pane: 13,
+                icon_label: 12,
+            }
+        );
+        let custom = FakeSettings(HashMap::from([
+            ("ui_font_size_px".to_owned(), "14".to_owned()),
+            ("icon_label_size_px".to_owned(), "15".to_owned()),
+            ("pane_font_size_px".to_owned(), "16".to_owned()),
+        ]));
+        assert_eq!(
+            read_font_sizes(&custom),
+            FontSizes {
+                ui: 14,
+                pane: 16,
+                icon_label: 15,
+            }
+        );
+        let fallback = FakeSettings(HashMap::from([(
+            "font_size_tier".to_owned(),
+            "large".to_owned(),
+        )]));
+        let sizes = read_font_sizes(&fallback);
+        assert_eq!((sizes.ui, sizes.pane, sizes.icon_label), (14, 14, 13));
     }
 
     #[test]

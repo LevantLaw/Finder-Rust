@@ -141,6 +141,9 @@ impl FinderApp {
         }
         paths.truncate(count);
         self.window.layout = layout;
+        if let Some(sizes) = snapshot.pane_sizes {
+            self.window.pane_sizes = sizes;
+        }
         self.window.order = (0..count).collect();
         self.window.active_pool = snapshot.active_pane.unwrap_or(0).min(count - 1);
         if !snapshot.recent.is_empty() {
@@ -206,6 +209,7 @@ impl FinderApp {
                     .unwrap_or(0),
             ),
             sort: Some(pane.sort),
+            pane_sizes: Some(self.window.pane_sizes.clone()),
         }
     }
 
@@ -241,7 +245,7 @@ impl FinderApp {
 
     /// 目录是否为普通目录（会话恢复、目录偏好只对这些目录生效）。
     pub(super) fn is_plain_dir(&self, path: &str) -> bool {
-        path != HOME_PATH && path != TRASH_PATH
+        path != HOME_PATH && path != TRASH_PATH && !is_tag_path(path)
     }
 
     /// 把目录偏好应用到指定窗格（只覆盖偏好里出现的字段）。
@@ -489,6 +493,9 @@ impl FinderApp {
         let path = &self.window.active().path;
         if path == HOME_PATH || path == TRASH_PATH {
             "Finder".to_owned()
+        } else if is_tag_path(path) {
+            self.tag_name_for_path(path)
+                .unwrap_or_else(|| "Finder".to_owned())
         } else {
             crate::logic::home::basename(path)
         }

@@ -166,25 +166,6 @@ impl FinderApp {
         }
     }
 
-    pub(super) fn spawn_open_in_terminal(&mut self, path: String) {
-        let services = Arc::clone(&self.shared.services);
-        let sink = self.window_sink();
-        let target = path.clone();
-        let spawned = thread::Builder::new()
-            .name("finder-terminal".into())
-            .spawn(move || {
-                if let Err(error) = services.open_in_terminal(path) {
-                    sink.send(AppEvent::InfoOpenDone {
-                        path: target,
-                        result: Err(error),
-                    });
-                }
-            });
-        if spawned.is_err() {
-            self.info.open_error = Some("failed to start terminal opener".to_owned());
-        }
-    }
-
     pub(super) fn spawn_open_with(&mut self, path: String, bundle_id: String) {
         let services = Arc::clone(&self.shared.services);
         let sink = self.window_sink();

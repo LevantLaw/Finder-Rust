@@ -11,10 +11,14 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use contracts::{
-    AppError, ErrorCode, LocalSendSendResult, MountInfo, NetworkServer, RemoteServiceType,
+    AppError, DiskInfo, ErrorCode, LocalSendSendResult, MountInfo, NetworkServer, RemoteServiceType,
 };
+use cpui::Shortcut;
 use cpui_test::{Harness, Role, Setup};
 use finder_desktop::i18n::tr0;
+use finder_desktop::logic::path::History;
+use finder_desktop::logic::session::{serialize_session, SessionSnapshot, ViewMode, SESSION_KEY};
+use finder_desktop::logic::sidebar::FAVORITES_ORDER_KEY;
 use finder_desktop::state::{AppEvent, DeliveryTab, NetworkTab};
 use finder_desktop::ui::FinderApp;
 use finder_desktop::workspace::WorkspacePage;
@@ -54,6 +58,14 @@ impl Fixture {
             previous_db,
             previous_thumbs,
         }
+    }
+
+    fn home_label(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -258,7 +270,7 @@ fn localsend_alias_save_and_send_disabled_until_connected() {
 #[test]
 fn pin_dialog_clears_draft_and_poll_stops_when_page_closes() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (_fixture, mut harness) = setup("pin-and-poll");
+    let (fixture, mut harness) = setup("pin-and-poll");
     open_delivery(&mut harness);
     wait_for(&mut harness, "incoming poll", |harness| {
         harness.app.incoming_poll_count() >= 1
@@ -285,7 +297,7 @@ fn pin_dialog_clears_draft_and_poll_stops_when_page_closes() {
     assert!(harness.find(Role::Dialog, &tr0("ui.500")).is_none());
 
     // 点侧栏离开投送页后不再发起接收轮询。
-    harness.click(Role::Link, &tr0("sidebar.home"));
+    harness.click(Role::Link, &fixture.home_label());
     wait_for(&mut harness, "left delivery page", |harness| {
         harness.app.workspace_page().is_none() && harness.find(Role::Label, "alpha.txt").is_some()
     });
@@ -427,9 +439,287 @@ fn network_page_tabs_mount_validation_locations_and_mounts_confirm() {
 }
 
 #[test]
+fn sidebar_network_mount_highlights_once_and_opens_mount_point() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("sidebar-network-mount");
+    let share = fixture.root.join("share");
+    std::fs::create_dir_all(share.join("child")).unwrap();
+    let share = std::fs::canonicalize(&share)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    // 同一个网络卷既会被磁盘枚举返回，也会出现在网络挂载列表里。
+    harness.app.debug_set_home_disks(vec![DiskInfo {
+        identity: "share".into(),
+        path: share.clone(),
+        name: "share".into(),
+        format: None,
+        device_identifier: None,
+        volume_uuid: None,
+        total_bytes: 0,
+        free_bytes: 0,
+        is_read_only: false,
+        is_external: false,
+        is_disk_image: false,
+        can_eject: false,
+        used_percent: 0.0,
+    }]);
+    // 等启动时的真实挂载列表刷新完成，避免它随后覆盖预置的网络挂载。
+    std::thread::sleep(Duration::from_millis(150));
+    for _ in 0..5 {
+        harness.frame();
+    }
+    harness.app.debug_send_event(AppEvent::MountsLoaded {
+        op_id: 0,
+        mounts: vec![MountInfo {
+            remote: "//nas/share".into(),
+            mount_point: share.clone(),
+            service: RemoteServiceType::Smb,
+        }],
+    });
+    wait_for(&mut harness, "network mount link", |harness| {
+        harness.find(Role::Link, &share).is_some()
+    });
+    // 同一网络卷只在侧栏出现一次，不再以磁盘名重复渲染。
+    assert!(harness.find(Role::Link, "share").is_none());
+    assert_eq!(
+        harness
+            .all(Role::Link)
+            .iter()
+            .filter(|element| element.name() == Some(share.as_str()))
+            .count(),
+        1
+    );
+
+    let selected = |harness: &Harness<FinderApp>| -> Vec<String> {
+        harness
+            .all(Role::Link)
+            .iter()
+            .filter(|element| element.node.aria_current().is_some())
+            .filter_map(|element| element.name().map(str::to_owned))
+            .collect()
+    };
+
+    // 点击挂载项应真正打开挂载点，且只有它处于选中态。
+    harness.click(Role::Link, &share);
+    wait_for(&mut harness, "network mount opened", |harness| {
+        harness.app.current_path() == share.as_str()
+    });
+    assert_eq!(selected(&harness), vec![share.clone()]);
+
+    // 进入挂载点下的子目录后，挂载项仍保持高亮；再点挂载项回到挂载点根。
+    harness.double_click(Role::Label, "child");
+    wait_for(&mut harness, "network mount child", |harness| {
+        harness.app.current_path() == format!("{share}/child")
+    });
+    assert_eq!(selected(&harness), vec![share.clone()]);
+    harness.click(Role::Link, &share);
+    wait_for(&mut harness, "network mount root", |harness| {
+        harness.app.current_path() == share.as_str()
+    });
+    assert_eq!(selected(&harness), vec![share.clone()]);
+
+    // 打开「连接服务器」页面后，路径项不再和页面项同时高亮。
+    harness.click(Role::Link, &tr0("sidebar.network"));
+    wait_for(&mut harness, "network page", |harness| {
+        harness.app.workspace_page() == Some(WorkspacePage::Network)
+    });
+    // 进入网络页会刷新真实挂载列表，等刷新结束后重新注入预置挂载。
+    std::thread::sleep(Duration::from_millis(150));
+    for _ in 0..5 {
+        harness.frame();
+    }
+    harness.app.debug_send_event(AppEvent::MountsLoaded {
+        op_id: 0,
+        mounts: vec![MountInfo {
+            remote: "//nas/share".into(),
+            mount_point: share.clone(),
+            service: RemoteServiceType::Smb,
+        }],
+    });
+    harness.frame();
+    assert_eq!(selected(&harness), vec![tr0("sidebar.network")]);
+
+    // 再点回挂载项应退出页面并恢复挂载点高亮。
+    harness.click(Role::Link, &share);
+    wait_for(&mut harness, "back to network mount", |harness| {
+        harness.app.current_path() == share.as_str() && harness.app.workspace_page().is_none()
+    });
+    assert_eq!(selected(&harness), vec![share]);
+}
+
+#[test]
+fn sidebar_cloud_and_pinned_symlink_highlight_after_restore() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("sidebar-cloud-symlink");
+    let cloud_real = fixture.root.join("Library/CloudStorage/GoogleDrive-test");
+    std::fs::create_dir_all(&cloud_real).unwrap();
+    let cloud_link = fixture.root.join("Google Drive");
+    std::os::unix::fs::symlink(&cloud_real, &cloud_link).unwrap();
+    let pinned_real = cloud_real.join("Weekly Report");
+    std::fs::create_dir_all(&pinned_real).unwrap();
+    let pinned_link = cloud_link.join("Weekly Report");
+    let real_s = cloud_real.to_string_lossy().into_owned();
+    let pinned_s = pinned_real.to_string_lossy().into_owned();
+    let pinned_link_s = pinned_link.to_string_lossy().into_owned();
+    {
+        let services = app_services::FinderServices::new();
+        let snapshot = SessionSnapshot {
+            path: real_s.clone(),
+            history: History {
+                entries: vec![real_s.clone()],
+                index: 0,
+            },
+            recent: Vec::new(),
+            view_mode: ViewMode::Grid,
+            layout: Some("Single".into()),
+            panes: Some(vec![real_s.clone()]),
+            active_pane: Some(0),
+            sort: None,
+            pane_sizes: None,
+        };
+        services
+            .set_setting(SESSION_KEY.into(), serialize_session(&snapshot))
+            .unwrap();
+        services
+            .set_setting(FAVORITES_ORDER_KEY.into(), format!("pin:{pinned_link_s}"))
+            .unwrap();
+    }
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    let cloud = "Google Drive";
+    let pinned = "Weekly Report";
+    wait_for(&mut harness, "cloud link", |harness| {
+        harness.find(Role::Link, cloud).is_some()
+    });
+    let selected = |harness: &Harness<FinderApp>| -> Vec<String> {
+        harness
+            .all(Role::Link)
+            .iter()
+            .filter(|element| element.node.aria_current().is_some())
+            .filter_map(|element| element.name().map(str::to_owned))
+            .collect()
+    };
+
+    // 启动恢复到云盘真实路径时，符号链接形态的云盘项仍保持唯一高亮。
+    assert_eq!(selected(&harness), vec![cloud.to_owned()]);
+
+    // 点击云盘项后仍停留在同一真实路径，高亮不消失。
+    harness.click(Role::Link, cloud);
+    wait_for(&mut harness, "cloud opened", |harness| {
+        harness.app.current_path() == real_s.as_str()
+    });
+    assert_eq!(selected(&harness), vec![cloud.to_owned()]);
+
+    // 固定项保存的是符号链接路径，点击后导航到真实路径，高亮不消失。
+    wait_for(&mut harness, "pinned link", |harness| {
+        harness.find(Role::Link, pinned).is_some()
+    });
+    harness.click(Role::Link, pinned);
+    wait_for(&mut harness, "pinned opened", |harness| {
+        harness.app.current_path() == pinned_s.as_str()
+    });
+    assert_eq!(selected(&harness), vec![pinned.to_owned()]);
+}
+
+#[test]
+fn sidebar_cloud_stays_highlighted_inside_nested_symlink() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("sidebar-cloud-nested-symlink");
+    let cloud_real = fixture.root.join("Library/CloudStorage/GoogleDrive-test");
+    std::fs::create_dir_all(&cloud_real).unwrap();
+    let cloud_link = fixture.root.join("Google Drive");
+    std::os::unix::fs::symlink(&cloud_real, &cloud_link).unwrap();
+    let my_drive = fixture.root.join("我的云端硬盘");
+    std::fs::create_dir_all(my_drive.join("小红书")).unwrap();
+    std::fs::write(my_drive.join("placeholder.txt"), b"placeholder").unwrap();
+    std::os::unix::fs::symlink(&my_drive, cloud_real.join("我的云端硬盘")).unwrap();
+    let cloud_s = cloud_real.to_string_lossy().into_owned();
+    let my_drive_s = std::fs::canonicalize(&my_drive)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let sub_s = format!("{my_drive_s}/小红书");
+    {
+        let services = app_services::FinderServices::new();
+        let snapshot = SessionSnapshot {
+            path: cloud_s.clone(),
+            history: History {
+                entries: vec![cloud_s.clone()],
+                index: 0,
+            },
+            recent: Vec::new(),
+            view_mode: ViewMode::Grid,
+            layout: Some("Single".into()),
+            panes: Some(vec![cloud_s.clone()]),
+            active_pane: Some(0),
+            sort: None,
+            pane_sizes: None,
+        };
+        services
+            .set_setting(SESSION_KEY.into(), serialize_session(&snapshot))
+            .unwrap();
+    }
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    harness
+        .ctx
+        .set_keymap(finder_desktop::shortcuts::build_keymap());
+    let cloud = "Google Drive";
+    let selected = |harness: &Harness<FinderApp>| -> Vec<String> {
+        harness
+            .all(Role::Link)
+            .iter()
+            .filter(|element| element.node.aria_current().is_some())
+            .filter_map(|element| element.name().map(str::to_owned))
+            .collect()
+    };
+    wait_for(&mut harness, "cloud root listing", |harness| {
+        harness.app.current_path() == cloud_s.as_str()
+            && harness.find(Role::Label, "我的云端硬盘").is_some()
+    });
+    assert_eq!(selected(&harness), vec![cloud.to_owned()]);
+
+    // 进入云盘里的符号链接目录后，仍归到 Google Drive 项高亮。
+    harness.double_click(Role::Label, "我的云端硬盘");
+    wait_for(&mut harness, "nested cloud folder", |harness| {
+        harness.app.current_path() == my_drive_s.as_str()
+            && harness.find(Role::Label, "小红书").is_some()
+            && harness.find(Role::Label, "placeholder.txt").is_some()
+    });
+    assert_eq!(selected(&harness), vec![cloud.to_owned()]);
+
+    // 隔开上一次双击，避免被测试框架合并成连击。
+    harness.click(Role::Label, "placeholder.txt");
+    harness.frame();
+    harness.double_click(Role::Label, "小红书");
+    wait_for(&mut harness, "nested cloud child", |harness| {
+        harness.app.current_path() == sub_s.as_str()
+    });
+    assert_eq!(selected(&harness), vec![cloud.to_owned()]);
+
+    // 地址栏所在目录是解析后的真实目录，Cmd+Shift+C 复制同一路径，可直接 cd/open。
+    let mut output = harness.shortcut(Shortcut::parse("cmd-shift-c").unwrap());
+    for _ in 0..20 {
+        if output.clipboard.is_some() {
+            break;
+        }
+        output = harness.frame();
+    }
+    assert_eq!(output.clipboard.as_deref(), Some(sub_s.as_str()));
+
+    // 点侧栏云盘项回到云盘根。
+    harness.click(Role::Link, cloud);
+    wait_for(&mut harness, "cloud root reopened", |harness| {
+        harness.app.current_path() == cloud_s.as_str()
+    });
+    assert_eq!(selected(&harness), vec![cloud.to_owned()]);
+}
+
+#[test]
 fn sftp_requires_fingerprint_clears_password_and_prefills_from_discover() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (_fixture, mut harness) = setup("sftp");
+    let (fixture, mut harness) = setup("sftp");
     open_network(&mut harness);
     harness.click(Role::Tab, &tr0("p2.network.sftp"));
     wait_for(&mut harness, "sftp tab", |harness| {
@@ -454,7 +744,7 @@ fn sftp_requires_fingerprint_clears_password_and_prefills_from_discover() {
     assert!(harness.app.network_state().sftp_request.is_none());
 
     // 关闭页面（点侧栏回到目录）后密码与口令清空。
-    harness.click(Role::Link, &tr0("sidebar.home"));
+    harness.click(Role::Link, &fixture.home_label());
     wait_for(&mut harness, "left network page", |harness| {
         harness.app.workspace_page().is_none()
     });

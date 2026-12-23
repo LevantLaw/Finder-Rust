@@ -14,6 +14,13 @@ pub const KNOWN_KEYS: &[&str] = &[
     "text",
     "markdown",
     "code",
+    "code-cs",
+    "code-js",
+    "code-ts",
+    "code-py",
+    "code-java",
+    "code-cpp",
+    "code-rs",
     "archive",
     "disk-image",
     "font",
@@ -61,11 +68,11 @@ pub fn special_file_key(lower_name: &str) -> Option<&'static str> {
 }
 
 fn extension_key(ext: &str) -> &'static str {
+    // 图片扩展名与缩略图生成共用 `contracts` 里的同一张表，避免两处漏掉新格式。
+    if contracts::is_image_extension(ext) {
+        return "image";
+    }
     match ext {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "heic" | "heif"
-        | "svg" | "ico" | "icns" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "image" => {
-            "image"
-        }
         "mp4" | "mov" | "m4v" | "mkv" | "avi" | "webm" | "flv" | "wmv" | "mpg" | "mpeg" => "video",
         "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "opus" | "aiff" | "wma" => "audio",
         "pdf" => "pdf",
@@ -76,10 +83,16 @@ fn extension_key(ext: &str) -> &'static str {
             "text"
         }
         "md" | "markdown" | "mdx" => "markdown",
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rb" | "go" | "java" | "kt"
-        | "swift" | "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "mm" | "html" | "htm" | "css"
-        | "scss" | "less" | "json" | "sh" | "zsh" | "fish" | "sql" | "lua" | "php" | "vue"
-        | "svelte" | "axaml" | "xaml" => "code",
+        "cs" => "code-cs",
+        "js" | "jsx" | "mjs" | "cjs" => "code-js",
+        "ts" | "tsx" => "code-ts",
+        "py" => "code-py",
+        "java" => "code-java",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "code-cpp",
+        "rs" => "code-rs",
+        "rb" | "go" | "kt" | "swift" | "c" | "h" | "mm" | "html" | "htm" | "css" | "scss"
+        | "less" | "json" | "sh" | "zsh" | "fish" | "sql" | "lua" | "php" | "vue" | "svelte"
+        | "axaml" | "xaml" => "code",
         "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lz" | "lzma" | "lzw"
         | "arc" | "arj" | "ace" | "cab" | "tgz" => "archive",
         "dmg" | "iso" | "img" | "vhd" | "vmdk" => "disk-image",

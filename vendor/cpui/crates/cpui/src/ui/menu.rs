@@ -11,7 +11,7 @@ use crate::element::Content;
 use crate::id::Id;
 use crate::input::{Key, KeySet, Shortcut};
 use crate::layout::{FLOAT_GAP, Place, Side};
-use crate::style::{Align, Style};
+use crate::style::{Align, Length, Style};
 
 /// A menu item, declared with [`Ui::menu_item`] and set up through [`Element`].
 ///
@@ -81,6 +81,7 @@ pub struct Submenu<'u, 'a> {
     ui: &'u mut Ui<'a>,
     row: MenuRow,
     disabled: bool,
+    min_width: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -177,6 +178,7 @@ impl<'a> Ui<'a> {
                 ..MenuRow::default()
             },
             disabled: false,
+            min_width: MENU_MIN_WIDTH,
         }
     }
 
@@ -218,6 +220,25 @@ impl<'a> Ui<'a> {
         self.open(style, Content::Box);
         self.widget_text(text).text_sm().muted().font_medium().truncate();
         self.ctx.tree.close();
+    }
+
+    /// Closes the menu being declared, as choosing one of its items does. Use it from a custom
+    /// control in a menu, such as a row of icon buttons, once that control has acted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// let item = ui.button("report.txt").ghost().response();
+    /// ui.context_menu(&item).children(|ui| {
+    ///     if ui.button("Rename").clicked() {
+    ///         ui.close_menu();
+    ///     }
+    /// });
+    /// # });
+    /// ```
+    pub fn close_menu(&mut self) {
+        self.chosen = true;
     }
 
     /// A menu panel at `place`, with `style` adjusting the default. Returns `f`'s result and
@@ -498,6 +519,12 @@ impl<'a> Submenu<'_, 'a> {
         self
     }
 
+    /// The least width of the submenu panel; 192 by default.
+    pub fn min_width(mut self, width: impl Length) -> Self {
+        self.min_width = width.px();
+        self
+    }
+
     /// Places the submenu row; `f` declares its items while open. Returns the result of `f`, or
     /// `None` while closed. Closing with its menu, it fades out: `f` still runs for those frames
     /// to draw it, but nothing in it takes input.
@@ -589,6 +616,7 @@ impl<'a> Submenu<'_, 'a> {
         }
 
         self.row.submenu = Some(open);
+        let min_width = self.min_width;
         let enabled = std::mem::replace(&mut ui.disabled, disabled);
         let response = ui.menu_row(self.row);
         ui.disabled = enabled;
@@ -610,7 +638,7 @@ impl<'a> Submenu<'_, 'a> {
             }
             .following(response.id);
             let radius = ui.ctx.theme.radius;
-            let style = ui.panel_style(4.0).gap(0).rounded(radius).min_w(MENU_MIN_WIDTH);
+            let style = ui.panel_style(4.0).gap(0).rounded(radius).min_w(min_width);
             let style = style.opacity(shown);
             let outcome = ui.inert_unless(open, |ui| {
                 ui.menu_panel_inner(place, style, accesskit::Role::Menu, f)

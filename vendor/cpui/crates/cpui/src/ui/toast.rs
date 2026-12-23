@@ -19,7 +19,7 @@ const DURATION_WITH_ACTION: Duration = Duration::from_secs(8);
 /// Older toasts wait, with their timers running.
 const VISIBLE: usize = 3;
 /// Width of a toast in logical pixels at a text scale of 1, unless the window is narrow.
-const WIDTH: f32 = 360.0;
+const WIDTH: f32 = 280.0;
 /// Below this window width (logical pixels), toasts fill it.
 const NARROW: f32 = 480.0;
 const MARGIN: f32 = 16.0;
@@ -75,6 +75,8 @@ pub(crate) struct Entry {
     tone: Tone,
     icon: Option<IconSource>,
     action: Option<(String, ActionKey)>,
+    /// How the action button is colored; the default follows the toast's tone.
+    action_tone: Option<Tone>,
     /// `None` stays until closed.
     duration: Option<Duration>,
     /// `None` while paused or without a duration.
@@ -128,6 +130,7 @@ pub struct Toast<'u, 'a> {
     tone: Tone,
     icon: Option<IconSource>,
     action: Option<(Range<u32>, ActionKey)>,
+    action_tone: Option<Tone>,
     key: Option<Id>,
     duration: Option<Option<Duration>>,
 }
@@ -161,6 +164,7 @@ impl<'a> Ui<'a> {
             tone: Tone::Neutral,
             icon: None,
             action: None,
+            action_tone: None,
             key: None,
             duration: None,
         }
@@ -349,6 +353,31 @@ impl Toast<'_, '_> {
         self
     }
 
+    /// Colors the action button: the accent color for an ordinary undo, the danger color for one
+    /// that undoes a destructive operation. By default it is plain.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui::Tone;
+    /// cpui::actions! {
+    ///     enum Command {
+    ///         Undo = "undo",
+    ///     }
+    /// }
+    ///
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.toast("3 items moved to the Trash")
+    ///     .action_tone(Tone::Danger)
+    ///     .action("Undo", Command::Undo)
+    ///     .persistent();
+    /// # });
+    /// ```
+    pub fn action_tone(mut self, tone: Tone) -> Self {
+        self.action_tone = Some(tone);
+        self
+    }
+
     /// Identifies the toast by `key` instead of its text.
     ///
     /// # Examples
@@ -415,6 +444,7 @@ impl Drop for Toast<'_, '_> {
                     tone: Tone::Neutral,
                     icon: None,
                     action: None,
+                    action_tone: None,
                     duration: None,
                     deadline: None,
                     left: Duration::ZERO,
@@ -448,6 +478,7 @@ impl Drop for Toast<'_, '_> {
         });
         ctx.strings = strings;
         (t.tone, t.icon, t.duration, t.closing) = (self.tone, self.icon.take(), duration, false);
+        t.action_tone = self.action_tone;
         t.left = duration.unwrap_or_default();
         t.deadline = duration.map(|d| now + d);
     }
@@ -672,6 +703,11 @@ impl Ui<'_> {
             if let Some((label, key)) = action {
                 let enabled = ui.ctx.action_enabled(key);
                 let button = ui.button_from(label).small().disabled(!enabled);
+                let button = match entry.action_tone {
+                    Some(Tone::Danger) => button.danger(),
+                    Some(Tone::Accent) => button.primary(),
+                    _ => button,
+                };
                 let response = button.response();
                 entry.buttons[0] = Some(response.id());
                 if response.clicked() {

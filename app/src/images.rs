@@ -271,6 +271,15 @@ pub fn request_for_descriptor(
     }
 }
 
+/// 顺着 `Composite` 找到最终 base：角标不改变图标语义，分类与请求都按 base 判定。
+fn resolved_base(descriptor: &IconDescriptor) -> &IconDescriptor {
+    let mut current = descriptor;
+    while let IconDescriptor::Composite { base, .. } = current {
+        current = base;
+    }
+    current
+}
+
 /// 按缩略图策略过滤后生成请求：文件类型图标受总开关与分类开关约束，
 /// 显式的 thumbnail/folder cover 描述符只受总开关约束。
 pub fn request_for_entry(
@@ -278,8 +287,9 @@ pub fn request_for_entry(
     settings: &ThumbnailSettings,
     max_pixel_size: u32,
 ) -> Option<(String, ImageKind)> {
-    // `.app` 显示系统原生应用图标（NSWorkspace），不生成缩略图，也不受缩略图开关影响。
-    if matches!(&entry.icon, IconDescriptor::AppIcon { .. }) {
+    // `.app` 显示系统原生应用图标（NSWorkspace），不生成缩略图，也不受缩略图开关影响；
+    // 指向应用的替身/软链同样按应用图标处理。
+    if matches!(resolved_base(&entry.icon), IconDescriptor::AppIcon { .. }) {
         return request_for_descriptor(&entry.icon, max_pixel_size);
     }
     let policy_entry = thumbnail_policy_entry(entry);
@@ -403,7 +413,8 @@ fn decode_image(services: &app_services::FinderServices, kind: &ImageKind) -> Op
     }
 }
 
-fn decode_bytes(bytes: &[u8]) -> Option<Bitmap> {
+/// 按文件头把 PNG/JPEG/WEBP 字节解码为位图，其余格式按 PNG 再试一次。
+pub fn decode_bytes(bytes: &[u8]) -> Option<Bitmap> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         return Bitmap::from_png(bytes).ok();
     }
@@ -657,6 +668,42 @@ mod tests {
             assert!(
                 matches!(kind, ImageKind::AppIcon { path } if path == "/Applications/Demo.app")
             );
+        }
+
+        // 带替身角标的条目按最终 base 判定分类：指向图片的替身仍受「图片」开关约束。
+        let alias_image = view_entry(
+            EntryKind::Symlink,
+            IconDescriptor::Composite {
+                base: Box::new(IconDescriptor::FileType {
+                    key: "image".into(),
+                    badge: None,
+                }),
+                badge: "alias".into(),
+            },
+        );
+        assert_eq!(
+            request_for_entry(&alias_image, &defaults, 88)
+                .expect("alias image request")
+                .0,
+            "thumb:/tmp/file:88"
+        );
+        assert!(request_for_entry(&alias_image, &image_off, 88).is_none());
+        assert!(request_for_entry(&alias_image, &master_off, 88).is_none());
+
+        // 指向应用的替身走应用图标，不受缩略图开关影响。
+        let alias_app = view_entry(
+            EntryKind::Symlink,
+            IconDescriptor::Composite {
+                base: Box::new(IconDescriptor::AppIcon {
+                    path: "/Applications/Demo.app".into(),
+                }),
+                badge: "alias".into(),
+            },
+        );
+        for settings in [&defaults, &master_off, &image_off] {
+            let (key, kind) = request_for_entry(&alias_app, settings, 88).expect("alias app");
+            assert_eq!(key, "app:/Applications/Demo.app");
+            assert!(matches!(kind, ImageKind::AppIcon { .. }));
         }
     }
 

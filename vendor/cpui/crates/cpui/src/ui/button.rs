@@ -65,6 +65,7 @@ pub struct Button {
     icon_only: bool,
     loading: bool,
     focusable_when_disabled: bool,
+    align_start: bool,
     /// The action triggered on click and its first key.
     action: Option<(ActionKey, Option<Shortcut>)>,
 }
@@ -100,6 +101,7 @@ impl<'a> Ui<'a> {
             icon_only: false,
             loading: false,
             focusable_when_disabled: false,
+            align_start: false,
             action: None,
         };
         Element::new(self, button)
@@ -189,6 +191,19 @@ impl Element<'_, '_, Button> {
         self.variant(ButtonVariant::Link)
     }
 
+    /// A size smaller than the small size, for dense toolbars.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.button("Back").ghost().tiny();
+    /// # });
+    /// ```
+    pub fn tiny(self) -> Self {
+        self.with(|b| b.size = Size::Tiny)
+    }
+
     /// The small size.
     ///
     /// # Examples
@@ -247,6 +262,11 @@ impl Element<'_, '_, Button> {
     /// ```
     pub fn w_fill(self) -> Self {
         self.w(Sizing::FILL)
+    }
+
+    /// Aligns the button's content to its leading edge instead of centering it.
+    pub fn align_start(self) -> Self {
+        self.with(|b| b.align_start = true)
     }
 
     /// Shows the icon `icon` before the text.
@@ -439,18 +459,18 @@ impl Widget for Button {
             self.size.padding(&t),
             self.size.font(&t),
         );
-        let px = if self.variant == ButtonVariant::Link {
+        let px = if self.variant == ButtonVariant::Link || self.align_start {
             2.0
         } else {
             px
         };
-        let mut style = Style::row()
-            .w(self.width)
-            .h(height)
-            .px(px)
-            .rounded(t.radius)
-            .bg(background)
-            .center();
+        let mut style =
+            Style::row().w(self.width).h(height).px(px).rounded(t.radius).bg(background);
+        style = if self.align_start {
+            style.items_center().justify_start().overflow_hidden()
+        } else {
+            style.center()
+        };
         if let Some(border) = border {
             style = style.border(1, border);
         }

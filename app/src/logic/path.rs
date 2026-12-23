@@ -5,6 +5,23 @@
 
 pub const HOME_PATH: &str = "/@home";
 pub const TRASH_PATH: &str = "__system_trash__";
+/// 标签虚拟位置的路径前缀：\`/@tag/<标签 id>\`。
+pub const TAG_PATH_PREFIX: &str = "/@tag/";
+
+/// 标签虚拟位置的哨兵路径。
+pub fn tag_path(tag_id: &str) -> String {
+    format!("{TAG_PATH_PREFIX}{tag_id}")
+}
+
+/// 从哨兵路径取出标签 id；不是标签虚拟位置时返回 \`None\`。
+pub fn tag_id_from_path(path: &str) -> Option<&str> {
+    path.strip_prefix(TAG_PATH_PREFIX)
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+pub fn is_tag_path(path: &str) -> bool {
+    tag_id_from_path(path).is_some()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crumb {
@@ -105,6 +122,13 @@ pub fn real_path(path: &str, home_dir: Option<&str>) -> String {
             "~/.Trash".to_string()
         } else {
             format!("{}/.Trash", home)
+        };
+    }
+    if is_tag_path(path) {
+        return if home.is_empty() {
+            "~".to_string()
+        } else {
+            home
         };
     }
     path.to_string()

@@ -49,19 +49,43 @@ pub fn open_entries_args(paths: &[String]) -> Vec<String> {
     paths.to_vec()
 }
 
+pub fn is_finder_bundle(bundle_id: &str) -> bool {
+    bundle_id.eq_ignore_ascii_case("com.apple.finder")
+}
+
+pub fn is_terminal_bundle(bundle_id: &str) -> bool {
+    bundle_id.eq_ignore_ascii_case("com.apple.Terminal")
+}
+
 pub fn open_with_app_args(paths: &[String], bundle_id: &str) -> Vec<String> {
+    if is_finder_bundle(bundle_id) {
+        return reveal_in_finder_args(paths);
+    }
+    if is_terminal_bundle(bundle_id) {
+        if let Some(first) = paths.first() {
+            return open_in_terminal_args(&containing_directory(first));
+        }
+    }
     let mut args = vec!["-b".to_string(), bundle_id.to_string()];
     args.extend(paths.iter().cloned());
     args
 }
 
+/// 显式激活访达并打开条目所在目录：`open -R` 会被 `NSFileViewer` 接管，`-b` 不会。
 pub fn reveal_in_finder_args(paths: &[String]) -> Vec<String> {
-    let mut args = vec!["-R".to_string()];
-    args.extend(paths.iter().cloned());
+    let mut dirs: Vec<String> = Vec::new();
+    for path in paths {
+        let directory = containing_directory(path);
+        if !dirs.contains(&directory) {
+            dirs.push(directory);
+        }
+    }
+    let mut args = vec!["-b".to_string(), "com.apple.finder".to_string()];
+    args.extend(dirs);
     args
 }
 
-pub fn terminal_directory(path: &str) -> String {
+pub fn containing_directory(path: &str) -> String {
     let target = Path::new(path);
     if target.is_dir() {
         return path.to_owned();
@@ -137,14 +161,6 @@ mod tests {
                 "/tmp/c.txt".to_string(),
             ]
         );
-        assert_eq!(
-            reveal_in_finder_args(&paths),
-            vec![
-                "-R".to_string(),
-                "/tmp/a b.txt".to_string(),
-                "/tmp/c.txt".to_string(),
-            ]
-        );
     }
 
     #[test]
@@ -154,11 +170,11 @@ mod tests {
         let file = dir.join("demo.txt");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(
-            terminal_directory(&file.to_string_lossy()),
+            containing_directory(&file.to_string_lossy()),
             dir.to_string_lossy()
         );
         assert_eq!(
-            terminal_directory(&dir.to_string_lossy()),
+            containing_directory(&dir.to_string_lossy()),
             dir.to_string_lossy()
         );
         assert_eq!(
@@ -168,6 +184,40 @@ mod tests {
                 "Terminal".to_string(),
                 "/tmp/dir".to_string()
             ]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn finder_opens_containing_directories_without_duplicates() {
+        let dir = std::env::temp_dir().join(format!("finder-rust-reveal-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = dir.join("demo.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let file_path = file.to_string_lossy().into_owned();
+        let dir_path = dir.to_string_lossy().into_owned();
+        let sub_path = sub.to_string_lossy().into_owned();
+        assert_eq!(
+            reveal_in_finder_args(&[file_path.clone(), dir_path.clone(), sub_path.clone()]),
+            vec![
+                "-b".to_string(),
+                "com.apple.finder".to_string(),
+                dir_path.clone(),
+                sub_path.clone(),
+            ]
+        );
+        assert_eq!(
+            open_with_app_args(std::slice::from_ref(&file_path), "com.apple.finder"),
+            vec![
+                "-b".to_string(),
+                "com.apple.finder".to_string(),
+                dir_path.clone(),
+            ]
+        );
+        assert_eq!(
+            open_with_app_args(&[file_path], "com.apple.Terminal"),
+            vec!["-a".to_string(), "Terminal".to_string(), dir_path,]
         );
         std::fs::remove_dir_all(&dir).ok();
     }

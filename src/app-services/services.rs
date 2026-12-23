@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use contracts::{
     AppError, BatchRenamePlan, BatchRenamePreset, BatchRenameRequest, BridgeStatus, ConflictAction,
-    DiagnosticsInfo, DiskInfo, ErrorCode, FavoriteFolder, FileDeliveryEntry, InstalledPlugin,
-    ListDirBatch, ListDirRequest, ListDirResponse, LocalSendDevice, LocalSendIncomingRequest,
-    LocalSendSendResult, LocalSendStatus, MigrationStatus, Mindmap, MountInfo, NetworkLocation,
-    NetworkMountAddress, NetworkServer, OpReport, PhotoAnalysis, PhotoAnalysisService,
-    PhotoAnalysisStats, PhotoAnalysisStore, PhotoCover, PhotoMetadata, PluginExecuteRequest,
-    PluginExecutionResult, PreviewContent, SandboxStatus, SearchHit, SearchIndex, SearchRequest,
-    SearchStatus, SearchStreamEvent, SettingsStore, SftpConnectionRequest, SftpEntry, Shortcut,
-    SidebarSnapshot, Tag, TaskConflictOverride, TaskKind, TaskSnapshot, ThemeSettings,
+    DiagnosticsInfo, DiskInfo, ErrorCode, FavoriteFolder, FileDeliveryEntry, FileEntry,
+    InstalledPlugin, ListDirBatch, ListDirRequest, ListDirResponse, LocalSendDevice,
+    LocalSendIncomingRequest, LocalSendSendResult, LocalSendStatus, MigrationStatus, Mindmap,
+    MountInfo, NetworkLocation, NetworkMountAddress, NetworkServer, OpReport, PhotoAnalysis,
+    PhotoAnalysisService, PhotoAnalysisStats, PhotoAnalysisStore, PhotoCover, PhotoMetadata,
+    PluginExecuteRequest, PluginExecutionResult, PreviewContent, SandboxStatus, SearchHit,
+    SearchIndex, SearchRequest, SearchStatus, SearchStreamEvent, SettingsStore,
+    SftpConnectionRequest, SftpEntry, Shortcut, SidebarSnapshot, Tag, TaskConflictOverride,
+    TaskKind, TaskSnapshot, ThemeSettings,
 };
 use delivery::DeliveryManager;
 use fs_core::sidebar::SystemSidebar;
@@ -64,6 +65,8 @@ pub struct FinderServices {
     pub sandbox: Arc<SecurityScopeManager>,
     pub platform: Arc<dyn contracts::PlatformBridge>,
     pub migration: Arc<dyn contracts::MigrationService>,
+    /// 文件夹大小与类型统计缓存；同一目录重复打开信息面板时不再遍历。
+    pub folder_stats: Arc<fs_core::stats::FolderStatsCache>,
     /// 目录监听器；构造时传入事件回调。
     pub watcher: Option<DirectoryWatcher>,
     pub thumbnails: Arc<ThumbnailService>,
@@ -180,6 +183,7 @@ impl FinderServices {
             settings_store,
             ops,
             tasks,
+            folder_stats: Arc::new(fs_core::stats::FolderStatsCache::new()),
             preview: Arc::new(PreviewService),
             mindmap: Arc::new(MindmapService),
             search,
@@ -249,6 +253,20 @@ impl FinderServices {
             .join()
             .map_err(|_| AppError::new(ErrorCode::Internal, "list stream thread panicked"))??;
         Ok(())
+    }
+
+    /// 按路径批量读取条目，保持传入顺序；不存在或无权访问的路径跳过。
+    pub fn entries_for_paths(&self, paths: Vec<String>) -> Vec<FileEntry> {
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let resolved = self.sandbox.resolve_path(&path);
+                if self.sandbox.ensure_access(&resolved).is_err() {
+                    return None;
+                }
+                self.listing.entry_for_path(&resolved)
+            })
+            .collect()
     }
 
     pub fn cancel_request(&self, request_id: String) {
@@ -462,14 +480,14 @@ impl FinderServices {
         shell_args::spawn_open(&shell_args::open_entries_args(&paths))
     }
 
-    /// 用指定 bundle id 的应用打开文件。
+    /// 用指定 bundle id 的应用打开文件；访达与终端改为打开条目所在目录。
     pub fn open_with_app(&self, paths: Vec<String>, bundle_id: String) -> Result<(), AppError> {
         shell_args::validate_absolute_paths(&paths)?;
         let bundle_id = shell_args::validate_bundle_id(&bundle_id)?;
         shell_args::spawn_open(&shell_args::open_with_app_args(&paths, &bundle_id))
     }
 
-    /// 在访达中显示条目（选中目标）。
+    /// 在访达中打开条目所在目录。
     pub fn reveal_in_finder(&self, paths: Vec<String>) -> Result<(), AppError> {
         shell_args::validate_absolute_paths(&paths)?;
         shell_args::spawn_open(&shell_args::reveal_in_finder_args(&paths))
@@ -478,7 +496,7 @@ impl FinderServices {
     /// 在终端中打开条目所在目录。
     pub fn open_in_terminal(&self, path: String) -> Result<(), AppError> {
         shell_args::validate_absolute_paths(std::slice::from_ref(&path))?;
-        let directory = shell_args::terminal_directory(&path);
+        let directory = shell_args::containing_directory(&path);
         shell_args::spawn_open(&shell_args::open_in_terminal_args(&directory))
     }
 
@@ -544,6 +562,25 @@ impl FinderServices {
         file_ops::create_file(&parent, &name)
     }
 
+    /// 在源文件所在目录创建指向它的软链接（符号链接）。
+    pub fn create_symlink(&self, source: String, name: String) -> Result<String, AppError> {
+        shell_args::validate_absolute_paths(std::slice::from_ref(&source))?;
+        let src = std::path::Path::new(&source);
+        let parent = src
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, format!("no parent: {source}")))?;
+        let link = parent.join(&name);
+        if link.symlink_metadata().is_ok() {
+            return Err(AppError::new(
+                ErrorCode::Io,
+                format!("already exists: {}", link.display()),
+            ));
+        }
+        std::os::unix::fs::symlink(src, &link)?;
+        Ok(link.to_string_lossy().into_owned())
+    }
+
     pub fn rename_entry(&self, path: String, new_name: String) -> Result<String, AppError> {
         let target = self.ops.rename(&path, &new_name)?;
         let _ = self.tags.transfer_path(&path, &target, false);
@@ -552,6 +589,11 @@ impl FinderServices {
 
     pub fn file_hash(&self, path: String) -> Result<String, AppError> {
         file_ops::file_hash(&path)
+    }
+
+    /// 统计文件夹大小与类型分布；命中缓存时不遍历磁盘。
+    pub fn folder_stats(&self, path: String) -> Result<fs_core::stats::FolderStats, AppError> {
+        self.folder_stats.stats(std::path::Path::new(&path))
     }
 
     pub fn copy_file_promises(&self, paths: Vec<String>) -> Result<(), AppError> {
@@ -712,6 +754,10 @@ impl FinderServices {
 
     pub fn list_tags(&self) -> Result<Vec<Tag>, AppError> {
         self.tags.list_tags()
+    }
+
+    pub fn list_tags_by_usage(&self) -> Result<Vec<Tag>, AppError> {
+        self.tags.list_tags_by_usage()
     }
 
     pub fn create_tag(&self, name: String, color: Option<String>) -> Result<Tag, AppError> {
@@ -1302,6 +1348,8 @@ mod tests {
             failures: Vec::new(),
             completed_paths: Vec::new(),
             created_at_ms,
+            files_done: 0,
+            files_total: 0,
         }
     }
 

@@ -1,24 +1,7 @@
-//! 搜索浮层的纯逻辑：范围、查询规范化、结果分组与高亮区间，只依赖标准库。
+//! 搜索浮层的纯逻辑：查询规范化、结果分组与高亮区间，只依赖标准库。
 //!
-//! 对齐 `SearchOverlay.tsx` 的交互语义（当前目录/全局范围、额外搜索位置去重、
-//! 键盘活动项钳制）与 `src/search/query.rs` 的查询语法（`ext:` / `path:` / 引号短语）。
-
-/// 搜索范围。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchScope {
-    Current,
-    Global,
-}
-
-impl SearchScope {
-    /// 当前范围传给后端的根目录；全局范围为 `None`（由后端遍历已索引位置）。
-    pub fn root(self, current_path: &str) -> Option<&str> {
-        match self {
-            SearchScope::Current => Some(current_path),
-            SearchScope::Global => None,
-        }
-    }
-}
+//! 对齐 `SearchOverlay.tsx` 的交互语义（键盘活动项钳制）与 `src/search/query.rs`
+//! 的查询语法（`ext:` / `path:` / 引号短语）。
 
 /// 搜索选项，对应 `SearchOptions`（默认全部开启）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,26 +124,6 @@ fn push_unique(list: &mut Vec<String>, value: String) {
     if !value.is_empty() && !list.contains(&value) {
         list.push(value);
     }
-}
-
-/// 全局范围索引目录：当前目录在前，随后是自定义目录；过滤空值与重复项。
-pub fn global_index_folders(current_path: &str, custom_folders: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for value in std::iter::once(current_path).chain(custom_folders.iter().map(String::as_str)) {
-        if !value.is_empty() && !out.iter().any(|existing| existing == value) {
-            out.push(value.to_string());
-        }
-    }
-    out
-}
-
-/// 解析设置 `global_search_custom_folders`：按行分割、去空白、丢弃空行。
-pub fn parse_custom_folders(raw: &str) -> Vec<String> {
-    raw.split('\n')
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// 高亮区间，按字符（Unicode 标量）下标计，`[start, end)`。
@@ -339,12 +302,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scope_root_follows_current_or_global() {
-        assert_eq!(SearchScope::Current.root("/Users/me"), Some("/Users/me"));
-        assert_eq!(SearchScope::Global.root("/Users/me"), None);
-    }
-
-    #[test]
     fn parses_ext_path_and_quoted_phrases() {
         let query = SearchQuery::parse(r#"report "my file" ext:.PDF,md path:Users/me"#);
         assert_eq!(query.name_terms, vec!["REPORT", "MY FILE"]);
@@ -370,15 +327,6 @@ mod tests {
         assert!(is_blank_query(" \t\n"));
         assert_eq!(fold("straße"), "STRASSE");
         assert_eq!(fold("café"), "CAFÉ");
-    }
-
-    #[test]
-    fn custom_folders_and_global_index_dedupe() {
-        let folders = parse_custom_folders(" /a \n\n/b\n/a\n");
-        assert_eq!(folders, vec!["/a", "/b", "/a"]);
-        let index = global_index_folders("/current", &folders);
-        assert_eq!(index, vec!["/current", "/a", "/b"]);
-        assert!(global_index_folders("", &[]).is_empty());
     }
 
     #[test]

@@ -382,6 +382,39 @@ fn stream_limit_defaults_to_500() {
 }
 
 #[test]
+fn stream_rescans_when_directory_changed() {
+    let root = TempDir::new("stream-change");
+    fs::write(root.path().join("first.txt"), "initial token").unwrap();
+    let index = SqliteSearch::open_in_memory().unwrap();
+    let req = SearchRequest {
+        query: "fresh".into(),
+        root: Some(root.path().to_string_lossy().into_owned()),
+        limit: None,
+        options: None,
+    };
+    let mut events = Vec::new();
+    index
+        .search_stream(&req, "req-a", &mut |event| events.push(event))
+        .unwrap();
+    assert!(events.last().unwrap().hits.is_empty());
+
+    fs::write(root.path().join("second.txt"), "fresh content").unwrap();
+    let mut found = false;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut events = Vec::new();
+        index
+            .search_stream(&req, "req-b", &mut |event| events.push(event))
+            .unwrap();
+        if !events.last().unwrap().hits.is_empty() {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "stream did not pick up new file after watcher event");
+}
+
+#[test]
 fn watcher_updates_index_after_new_file() {
     let root = TempDir::new("watch");
     fs::write(root.path().join("first.txt"), "initial").unwrap();

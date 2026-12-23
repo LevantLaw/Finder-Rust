@@ -268,6 +268,10 @@ fn sidebar_volumes_use_cached_native_icons_once() {
     }
     assert!(harness.app.mount_icon_cached(&volume.path));
     assert!(harness.find(Role::Link, "ExternalDrive").is_some());
+    assert!(
+        harness.find(Role::Button, &tr0("disk-eject")).is_some(),
+        "外置磁盘应带推出按钮"
+    );
 }
 
 #[test]

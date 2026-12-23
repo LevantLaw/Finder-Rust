@@ -68,17 +68,41 @@ impl FinderApp {
                     pool,
                     seq,
                     path,
+                    code,
                     message,
                 } => {
-                    let Some(pane) = self.window.panes.get_mut(pool) else {
-                        continue;
-                    };
-                    if pane.request_seq != seq || pane.path != path {
+                    let matches = self
+                        .window
+                        .panes
+                        .get(pool)
+                        .is_some_and(|pane| pane.request_seq == seq && pane.path == path);
+                    if !matches {
                         continue;
                     }
-                    pane.loading = false;
-                    pane.request_id = None;
-                    pane.error = Some(message);
+                    if code == contracts::ErrorCode::NotFound {
+                        // 当前目录已被删除或推出：不把原始错误抛到状态栏，直接回到
+                        // 「设置-显示」配置的初始位置。初始位置本身也失效时不再递归跳转。
+                        let fallback = self.default_start_path();
+                        let pane = &mut self.window.panes[pool];
+                        pane.loading = false;
+                        pane.request_id = None;
+                        if fallback != path {
+                            pane.error = None;
+                            pane.omnibox = None;
+                            pane.history = push_history(&pane.history, &fallback);
+                            self.start_load(pool, fallback.clone(), false);
+                            self.window.recent = add_recent(&self.window.recent, &fallback, 20);
+                            self.schedule_session_save();
+                            self.load_directory_prefs(pool);
+                        } else {
+                            pane.error = Some(message);
+                        }
+                    } else {
+                        let pane = &mut self.window.panes[pool];
+                        pane.loading = false;
+                        pane.request_id = None;
+                        pane.error = Some(message);
+                    }
                 }
                 AppEvent::ColumnLoaded {
                     pool,
@@ -166,6 +190,8 @@ impl FinderApp {
                     result,
                 } => {
                     let dialog_match = self.dialog_op == Some(op_id);
+                    // 先记下粘贴是否为剪切：成功收尾会清空剪贴板并把模式复位成 Copy。
+                    let cut_paste = self.clipboard.mode == ClipMode::Cut;
                     match result {
                         Ok(report) => {
                             match kind {
@@ -195,7 +221,7 @@ impl FinderApp {
                             }
                             match kind {
                                 OpKind::Rename => {
-                                    self.push_toast(
+                                    self.push_file_op_toast(
                                         tr0("ui.runtime.125"),
                                         format!("op-{op_id}"),
                                         true,
@@ -203,11 +229,13 @@ impl FinderApp {
                                     );
                                 }
                                 OpKind::Paste | OpKind::BatchExecute => {
-                                    self.push_toast(
+                                    // 剪切式粘贴会移走源文件，按危险操作常驻提示。
+                                    let destructive = cut_paste;
+                                    self.push_file_op_toast(
                                         tr0("ui.runtime.121"),
                                         format!("op-{op_id}"),
                                         true,
-                                        false,
+                                        destructive,
                                     );
                                 }
                                 OpKind::UndoLast => {
@@ -297,13 +325,15 @@ impl FinderApp {
                         let now_terminal = is_terminal_status(task.status);
                         if now_terminal && !was_terminal {
                             reload = true;
+                            // 移动与废纸篓是不可逆感的操作：撤销按钮用红色且提示常驻。
+                            let destructive = matches!(task.kind, TaskKind::Move | TaskKind::Trash);
                             match task.status {
                                 TaskStatus::Completed => {
-                                    self.push_toast(
+                                    self.push_file_op_toast(
                                         Self::task_done_text(task),
                                         format!("task-{}", task.id),
                                         task.can_undo,
-                                        false,
+                                        destructive,
                                     );
                                 }
                                 TaskStatus::Failed => {
@@ -320,11 +350,11 @@ impl FinderApp {
                                     );
                                 }
                                 TaskStatus::Cancelled => {
-                                    self.push_toast(
+                                    self.push_file_op_toast(
                                         tr0(task_status_label(TaskStatus::Cancelled)),
                                         format!("task-{}", task.id),
                                         task.can_undo,
-                                        false,
+                                        destructive,
                                     );
                                 }
                                 _ => {}
@@ -534,6 +564,19 @@ impl FinderApp {
                         }
                     }
                 }
+                AppEvent::FolderStatsLoaded {
+                    op_id,
+                    path,
+                    result,
+                } => {
+                    if self.ui_latest_op.get(&UiSlot::FolderStats).copied() != Some(op_id) {
+                        continue;
+                    }
+                    if self.info.target.as_deref() != Some(path.as_str()) {
+                        continue;
+                    }
+                    self.info.folder_stats = result.ok();
+                }
                 AppEvent::PhotoMetaLoaded {
                     op_id,
                     path,
@@ -657,16 +700,24 @@ impl FinderApp {
                     }
                 }
                 AppEvent::InfoTagsWritten { path, result } => {
-                    if self.info.target.as_deref() != Some(path.as_str()) {
-                        continue;
-                    }
+                    let info_matches = self.info.target.as_deref() == Some(path.as_str());
                     match result {
                         Ok(()) => {
-                            self.info.open_error = None;
-                            self.respawn_info_tags(&path);
+                            if info_matches {
+                                self.info.open_error = None;
+                                self.respawn_info_tags(&path);
+                            }
+                            // 标签视图里改了某个文件的标签，重新整理当前标签下的条目。
+                            for pool in 0..self.window.panes.len() {
+                                if is_tag_path(&self.window.panes[pool].path) {
+                                    self.reload_pane(pool);
+                                }
+                            }
                         }
                         Err(error) => {
-                            self.info.open_error = Some(error.message);
+                            if info_matches {
+                                self.info.open_error = Some(error.message);
+                            }
                         }
                     }
                 }
@@ -712,7 +763,6 @@ impl FinderApp {
                         continue;
                     }
                     self.search.hits = crate::search_ui::hits_from_contract(event.hits);
-                    self.search.status = Some(event.status);
                     self.search.has_more = event.has_more;
                     self.search.loading = !event.done;
                     self.search.error = None;
@@ -720,8 +770,6 @@ impl FinderApp {
                         self.search.active,
                         self.search.hits.len(),
                     );
-                    // 新快照可能换了活动命中，右侧预览跟随。
-                    self.sync_search_preview();
                 }
                 AppEvent::SearchFinished {
                     op_id,
@@ -741,88 +789,11 @@ impl FinderApp {
                         self.search.error = Some(error.message);
                     }
                 }
-                AppEvent::IndexUpdated { op_id, result } => {
-                    let for_overlay =
-                        self.ui_latest_op.get(&UiSlot::SearchIndex).copied() == Some(op_id);
-                    let for_settings = self.ui_latest_op.get(&UiSlot::Settings).copied()
-                        == Some(op_id)
-                        && self.settings.open
-                        && self.settings.page == SettingsPage::Search;
-                    if !for_overlay && !for_settings {
-                        continue;
-                    }
-                    if for_overlay {
-                        self.search.indexing = false;
-                    }
-                    match result {
-                        Ok(status) => {
-                            if for_overlay {
-                                self.search.status = Some(status.clone());
-                                if self.search.open && !is_blank_query(&self.search.query) {
-                                    self.search_debounce_deadline =
-                                        Some(self.last_elapsed + SEARCH_DEBOUNCE);
-                                }
-                            }
-                            if for_settings {
-                                if let Some(SettingsPageData::Search(d)) =
-                                    self.settings.data.as_mut()
-                                {
-                                    d.busy = false;
-                                    d.scanning = status.scanning;
-                                    d.index_status =
-                                        tr("p2.searchIndexed", &[status.indexed.to_string()]);
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            if for_settings {
-                                if let Some(SettingsPageData::Search(d)) =
-                                    self.settings.data.as_mut()
-                                {
-                                    d.busy = false;
-                                    d.message = Some(error.message.clone());
-                                }
-                            }
-                            if for_overlay {
-                                self.search.error = Some(error.message);
-                            }
-                        }
-                    }
-                }
-                AppEvent::SearchIndexCleared { op_id, result } => {
-                    if self.ui_latest_op.get(&UiSlot::Settings).copied() != Some(op_id) {
-                        continue;
-                    }
-                    if let Some(SettingsPageData::Search(d)) = self.settings.data.as_mut() {
-                        d.busy = false;
-                        match result {
-                            Ok(()) => {
-                                self.settings.index_cleared = true;
-                                d.message = Some(tr0("ui.068"));
-                            }
-                            Err(error) => {
-                                d.message = Some(error.message);
-                            }
-                        }
-                    }
-                }
-                AppEvent::SearchConfigLoaded {
-                    options,
-                    custom_folders,
-                    status,
-                } => {
+                AppEvent::SearchConfigLoaded { options } => {
                     if !self.search.open {
                         continue;
                     }
                     self.search.options = options;
-                    self.search.custom_folders = custom_folders;
-                    if status.is_some() {
-                        self.search.status = status;
-                    }
-                    self.search.config_loaded = true;
-                    if self.search.scope == SearchScope::Global && !self.search.indexing {
-                        self.spawn_index_directories();
-                    }
                     if !is_blank_query(&self.search.query) {
                         self.search_debounce_deadline = Some(self.last_elapsed + SEARCH_DEBOUNCE);
                     }
@@ -872,6 +843,7 @@ impl FinderApp {
                                 self.settings.apply_setting(&key, &previous);
                                 if key == "app_language" {
                                     self.language = i18n::install_for(&previous);
+                                    self.mark_all_panes_dirty();
                                 }
                             }
                             // 默认管理器切换失败：开关回到服务当前状态并清掉忙碌标记，
@@ -1603,80 +1575,29 @@ impl FinderApp {
                     match result {
                         // 用户取消：不改任何状态。
                         Ok(None) => {}
-                        Ok(Some(path)) => {
-                            self.refresh_sandbox();
-                            match purpose {
-                                ChooseFolderPurpose::LocalSendReceiveDir => {
-                                    self.delivery.receive_dir = path.clone();
-                                    self.spawn_localsend_action(
-                                        LocalSendActionKind::SetDir,
-                                        move |services| {
-                                            services.localsend_set_receive_directory(path)
-                                        },
-                                    );
-                                }
-                                ChooseFolderPurpose::IncomingDir => {
-                                    self.delivery.incoming_dir = path;
-                                }
-                                ChooseFolderPurpose::SftpKey => {
-                                    self.network.sftp_form.key_path = path;
-                                }
-                                _ => {}
+                        Ok(Some(path)) => match purpose {
+                            ChooseFolderPurpose::LocalSendReceiveDir => {
+                                self.delivery.receive_dir = path.clone();
+                                self.spawn_localsend_action(
+                                    LocalSendActionKind::SetDir,
+                                    move |services| services.localsend_set_receive_directory(path),
+                                );
                             }
-                        }
+                            ChooseFolderPurpose::IncomingDir => {
+                                self.delivery.incoming_dir = path;
+                            }
+                            ChooseFolderPurpose::SftpKey => {
+                                self.network.sftp_form.key_path = path;
+                            }
+                            _ => {}
+                        },
                         Err(error) => {
-                            self.refresh_sandbox();
                             self.push_toast(
                                 error.message,
                                 format!("choose-folder-{op_id}"),
                                 false,
                                 true,
                             );
-                        }
-                    }
-                }
-                AppEvent::SandboxLoaded { op_id, status } => {
-                    if self.latest_op.get(&OpSlot::Sandbox).copied() != Some(op_id) {
-                        continue;
-                    }
-                    self.sandbox.status = Some(status);
-                    self.sandbox.loading = false;
-                    self.sandbox.busy = false;
-                    self.sandbox.error = None;
-                }
-                AppEvent::FolderRevoked {
-                    op_id,
-                    path,
-                    result,
-                } => {
-                    if self.latest_op.get(&OpSlot::Sandbox).copied() != Some(op_id) {
-                        continue;
-                    }
-                    match result {
-                        Ok(()) => {
-                            if let Some(status) = self.sandbox.status.as_mut() {
-                                status.authorized_roots.retain(|root| root != &path);
-                                status.unavailable_roots.retain(|root| root != &path);
-                            }
-                            self.sandbox.notice = Some(tr0("sandbox.revoked"));
-                            self.push_toast(
-                                tr0("sandbox.revoked"),
-                                format!("sandbox-revoke-{op_id}"),
-                                false,
-                                false,
-                            );
-                            self.refresh_sandbox();
-                        }
-                        Err(error) => {
-                            self.sandbox.error = Some(error.message.clone());
-                            self.sandbox.busy = false;
-                            self.push_toast(
-                                error.message,
-                                format!("sandbox-revoke-{op_id}"),
-                                false,
-                                true,
-                            );
-                            self.refresh_sandbox();
                         }
                     }
                 }
@@ -1696,6 +1617,28 @@ impl FinderApp {
                             self.migration.error = None;
                         }
                         Err(error) => self.migration.error = Some(error.message),
+                    }
+                }
+                AppEvent::UpdateChecked { op_id, result } => {
+                    if self.latest_op.get(&OpSlot::Update).copied() != Some(op_id) {
+                        continue;
+                    }
+                    self.apply_update_checked(result);
+                }
+                AppEvent::UpdateDownloaded { op_id, result } => {
+                    if self.latest_op.get(&OpSlot::Update).copied() != Some(op_id) {
+                        continue;
+                    }
+                    match result {
+                        Ok(path) => {
+                            self.settings.update.phase = UpdatePhase::Downloaded;
+                            self.settings.update.download_path = Some(path);
+                            self.settings.update.error = None;
+                        }
+                        Err(error) => {
+                            self.settings.update.phase = UpdatePhase::Failed;
+                            self.settings.update.error = Some(error.message);
+                        }
                     }
                 }
                 AppEvent::DiskListLoaded { op_id, result } => {

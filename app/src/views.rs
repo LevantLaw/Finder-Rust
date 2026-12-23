@@ -1,6 +1,6 @@
 //! 五种文件视图：列表、图标网格、分栏、树、画廊。
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use cpui::{Align, Bitmap, DragOut, Rect, Response, Ui};
 
@@ -35,6 +35,84 @@ fn fit_thumbnail(bitmap: &Bitmap, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let scale = (max_w / w).min(max_h / h);
     ((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+/// 判断文本在给定宽度内能否排进 `max_lines` 行（按空格与字符边界折行）。
+fn fits_lines(text: &str, width: f32, max_lines: usize, measure: &impl Fn(&str) -> f32) -> bool {
+    let mut lines = 1usize;
+    let mut line = String::new();
+    for word in text.split_inclusive(' ') {
+        let candidate = format!("{line}{word}");
+        if measure(candidate.trim_end()) <= width {
+            line = candidate;
+            continue;
+        }
+        if !line.trim().is_empty() {
+            lines += 1;
+            if lines > max_lines {
+                return false;
+            }
+            line.clear();
+        }
+        for ch in word.chars() {
+            line.push(ch);
+            if measure(line.trim_end()) > width && line.chars().count() > 1 {
+                let last = line.pop().unwrap_or(ch);
+                lines += 1;
+                if lines > max_lines {
+                    return false;
+                }
+                line.clear();
+                line.push(last);
+            }
+        }
+    }
+    true
+}
+
+/// 图标名称最多两行；放不下时第一行保留尽可能多的开头，第二行保留尾部（含扩展名），
+/// 中间用省略号截断。宽度按当前字号留出至少 8 个汉字的容量。
+fn icon_cell_width(base_width: f32, label_size: f32) -> f32 {
+    base_width.max(label_size * 8.0 + 12.0)
+}
+
+fn icon_label_text(name: &str, width: f32, measure: &impl Fn(&str) -> f32) -> String {
+    const ELLIPSIS: &str = "…";
+    const MAX_LINES: usize = 2;
+    if fits_lines(name, width, MAX_LINES, measure) {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    // 第一行只放开头：至少给下一行留出省略号和尾部。
+    let mut head_end = 0;
+    while head_end < chars.len() {
+        let candidate: String = chars[..=head_end].iter().collect();
+        if measure(&candidate) > width {
+            break;
+        }
+        head_end += 1;
+    }
+    let tail_limit = (width - measure(ELLIPSIS)).max(0.0);
+    let mut tail_start = chars.len();
+    while tail_start > head_end {
+        let candidate: String = chars[tail_start - 1..].iter().collect();
+        if measure(&candidate) > tail_limit {
+            break;
+        }
+        tail_start -= 1;
+    }
+    let head: String = chars[..head_end].iter().collect();
+    let tail: String = chars[tail_start..].iter().collect();
+    if head.is_empty() {
+        return format!("…{tail}");
+    }
+    if tail.is_empty() {
+        return format!("{head}…");
+    }
+    format!("{head}…{tail}")
 }
 
 fn entry_bitmap(
@@ -88,6 +166,10 @@ pub struct ViewExtras {
     pub cut_paths: HashSet<String>,
     /// 本帧被右键的目标（路径、是否目录、响应），用于同帧声明菜单。
     pub clicked_target: Option<(Option<String>, bool, Response)>,
+    /// 条目行在窗口坐标下的矩形，供空白处拖出的框选判定命中。
+    pub(crate) row_rects: Vec<(String, Rect)>,
+    /// 本帧是否有条目行被按下（区分「点空白」与「点条目」）。
+    pub(crate) row_pressed: bool,
 }
 
 pub fn render(ui: &mut Ui<'_>, pane: &mut PaneState, ctx: &mut ViewCtx<'_>) {
@@ -212,13 +294,13 @@ fn capture_row(
     if extras.target_path.as_deref() == Some(path) {
         extras.response = Some(*response);
     }
-    let anchor = if handle.secondary_clicked() {
-        Some(*handle)
-    } else if response.secondary_clicked() {
-        Some(*response)
-    } else {
-        None
-    };
+    extras.row_rects.push((path.to_owned(), response.rect()));
+    if response.pressed() || handle.pressed() {
+        extras.row_pressed = true;
+    }
+    // 菜单以锚点控件的 id 记录，后续帧靠 extras.response 找回同一个 id；
+    // 行内的图标/文件名子控件也是热区，统一用整行响应作锚点，避免落在子控件上时菜单一帧即关。
+    let anchor = (handle.secondary_clicked() || response.secondary_clicked()).then_some(*response);
     if let Some(anchor) = anchor {
         extras.clicked_target = Some((Some(path.to_owned()), is_dir, anchor));
         actions.push(PaneAction::ContextMenu {
@@ -229,7 +311,13 @@ fn capture_row(
     }
 }
 
-fn capture_background(extras: &mut ViewExtras, response: &Response, actions: &mut Vec<PaneAction>) {
+fn capture_background(
+    ui: &Ui<'_>,
+    pane: &mut PaneState,
+    extras: &mut ViewExtras,
+    response: &Response,
+    actions: &mut Vec<PaneAction>,
+) {
     if extras.clicked_target.is_some() {
         return;
     }
@@ -248,6 +336,81 @@ fn capture_background(extras: &mut ViewExtras, response: &Response, actions: &mu
             index: None,
         });
     }
+    update_marquee(ui, pane, extras, response, actions);
+}
+
+/// 框选拖动的判定阈值（像素）：位移小于它视为点击空白。
+const MARQUEE_THRESHOLD: f32 = 3.0;
+
+/// 空白处按下拖动时拉出选框，命中条目加入选择；松开后清掉框选。点空白（未拖动）清空选择。
+fn update_marquee(
+    ui: &Ui<'_>,
+    pane: &mut PaneState,
+    extras: &ViewExtras,
+    _response: &Response,
+    actions: &mut Vec<PaneAction>,
+) {
+    let input = ui.input();
+    // 只有按下落在列表空白处（本控件是按下目标、又没落在条目行上）才开始框选。
+    if input.pressed && !extras.row_pressed && _response.pressed() {
+        if let Some(point) = input.pointer {
+            pane.marquee = Some(point);
+            pane.marquee_moved = false;
+            pane.marquee_additive = input.shift || input.command;
+            pane.marquee_base = if pane.marquee_additive {
+                pane.selected_paths.clone()
+            } else {
+                BTreeSet::new()
+            };
+        }
+    }
+    let Some(start) = pane.marquee else {
+        return;
+    };
+    if !input.down {
+        let clear =
+            !pane.marquee_moved && !pane.marquee_additive && !pane.selected_paths.is_empty();
+        pane.marquee = None;
+        pane.marquee_moved = false;
+        pane.marquee_additive = false;
+        pane.marquee_base.clear();
+        if clear {
+            pane.selected_paths.clear();
+            actions.push(PaneAction::SelectionChanged);
+        }
+        return;
+    }
+    let Some(now) = input.pointer else {
+        return;
+    };
+    if !pane.marquee_moved {
+        let moved = (start.0 - now.0).abs() > MARQUEE_THRESHOLD
+            || (start.1 - now.1).abs() > MARQUEE_THRESHOLD;
+        if !moved {
+            return;
+        }
+        pane.marquee_moved = true;
+    }
+    let band = Rect::new(
+        start.0.min(now.0),
+        start.1.min(now.1),
+        (start.0 - now.0).abs(),
+        (start.1 - now.1).abs(),
+    );
+    let mut selected = pane.marquee_base.clone();
+    for (path, rect) in &extras.row_rects {
+        if rects_intersect(&band, rect) {
+            selected.insert(path.clone());
+        }
+    }
+    if selected != pane.selected_paths {
+        pane.selected_paths = selected;
+        actions.push(PaneAction::SelectionChanged);
+    }
+}
+
+fn rects_intersect(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 // ---------- 列表视图 ----------
@@ -294,18 +457,13 @@ fn render_list(
     ctx: &mut ViewCtx<'_>,
     extras: &mut ViewExtras,
 ) {
+    const PAD_X: f32 = 12.0;
+    const COL_GAP: f32 = 12.0;
     let theme = ui.theme();
-    // 列表字号固定为界面基准字号：缩放只改变行高、列宽与图标尺寸，不改列名和文件名大小。
+    // 缩放只改变行高、列宽与图标尺寸，不改列名和文件名大小。
     let scale = view_scale_at(pane.view_scale_index) as f32;
-    let row_h = 30.0 * scale;
-    let widths = [
-        pane.column_widths[0] * scale,
-        pane.column_widths[1] * scale,
-        pane.column_widths[2] * scale,
-    ];
-
-    // 表头：点击排序，拖动分隔线调整列宽。
-    let mut sort_click: Option<crate::logic::sort::SortField> = None;
+    let row_h = (theme.font_size + 17.0).max(30.0) * scale;
+    let header_h = (theme.font_size_sm + 11.0).max(24.0);
     let pointer = ui.input().pointer;
     let down = ui.input().down;
     if !down {
@@ -313,67 +471,21 @@ fn render_list(
     }
     if let Some((col, start_x, start_w)) = pane.col_drag {
         if let Some((px, _)) = pointer {
-            pane.column_widths[col] = (start_w + px - start_x).clamp(60.0, 600.0);
+            pane.column_widths[col] = (start_w + (px - start_x) / scale).clamp(60.0, 600.0);
         }
     }
-    ui.row()
-        .w_fill()
-        .h(row_h)
-        .px(12)
-        .gap(4)
-        .items_center()
-        .bg(theme.muted)
-        .children(|ui| {
-            let labels = [
-                ("fileList.name", crate::logic::sort::SortField::Name),
-                ("fileList.modified", crate::logic::sort::SortField::Modified),
-                ("fileList.size", crate::logic::sort::SortField::Size),
-                ("fileList.kind", crate::logic::sort::SortField::Type),
-            ];
-            let sort = pane.sort;
-            for (index, (label_key, field)) in labels.iter().enumerate() {
-                let active = sort.sort_field == *field;
-                // 排序列只显示方向箭头，列名不做高亮，保持和普通列同样的外观。
-                let label = if active {
-                    format!(
-                        "{} {}",
-                        tr0(label_key),
-                        if sort.sort_ascending { "▲" } else { "▼" }
-                    )
-                } else {
-                    tr0(label_key)
-                };
-                let button = if index < 3 {
-                    ui.button(label).small().ghost().w(widths[index]).response()
-                } else {
-                    ui.button(label).small().ghost().w_fill().response()
-                };
-                if button.clicked() {
-                    sort_click = Some(*field);
-                }
-                if index < 3 {
-                    let handle = ui
-                        .canvas(5.0, (row_h * 0.6).max(12.0))
-                        .aria_label(format_args!("Resize {}", tr0(label_key)))
-                        .paint(|p| {
-                            let (_, h) = p.size();
-                            let color = p.theme().border;
-                            p.rounded(Rect::new(0.0, 0.0, 1.5, h), 0.75, color);
-                        });
-                    if handle.hovered() {
-                        ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
-                    }
-                    if handle.pressed() && pane.col_drag.is_none() {
-                        if let Some((px, _)) = pointer {
-                            pane.col_drag = Some((index, px, pane.column_widths[index]));
-                        }
-                    }
-                }
-            }
-        });
-    if let Some(field) = sort_click {
-        ctx.actions.push(PaneAction::SetSortField(field));
-    }
+    let col_widths = pane.column_widths;
+    let widths = [
+        col_widths[0] * scale,
+        col_widths[1] * scale,
+        col_widths[2] * scale,
+        col_widths[3] * scale,
+    ];
+    let content_w = PAD_X * 2.0 + widths.iter().sum::<f32>() + COL_GAP * 4.0;
+
+    let mut sort_click: Option<crate::logic::sort::SortField> = None;
+    let mut col_drag = pane.col_drag;
+    let sort = pane.sort;
 
     let scroll_row = pane
         .pending_scroll
@@ -396,154 +508,238 @@ fn render_list(
     let response = ui
         .list(rows.len())
         .row_height(row_h)
+        .content_width(content_w)
         .fill()
-        .show(|ui, row_index| {
-            let Some(row) = rows.get(row_index) else {
-                return;
-            };
-            match row {
-                ListRow::Header(group_index) => {
-                    let Some(group) = groups.get(*group_index) else {
-                        return;
-                    };
-                    let title = group_title(&group.key);
-                    let expanded = !collapsed.contains(&group.key);
-                    let (_, response) = ui
-                        .row()
-                        .w_fill()
-                        .h(row_h)
-                        .px(12)
-                        .gap(6)
-                        .items_center()
-                        .children_with_response(|ui| {
-                            let chevron = glyph_for_color(
-                                ui,
-                                if expanded {
-                                    "chevron-down"
-                                } else {
-                                    "chevron-right"
-                                },
-                                theme.muted_foreground,
-                                14.0,
-                            );
-                            show_icon_decorative(ui, &chevron, 10.0 * scale);
-                            ui.text(title).text_sm().font_medium().muted();
-                        });
-                    if response.clicked() {
-                        actions.push(PaneAction::ToggleGroup(group.key.clone()));
-                    }
-                }
-                ListRow::Entry { entry_idx, flat } => {
-                    let Some(entry) = entries.get(*entry_idx) else {
-                        return;
-                    };
-                    let bitmap = entry_bitmap(
-                        entry,
-                        images,
-                        pending,
-                        thumbnail_settings,
-                        device_pixel_ratio,
-                        18.0 * scale as f64,
-                    );
-                    let fallback = descriptor_for(ui, &entry.icon, 16.0 * scale);
-                    let selected = selected_paths.contains(&entry.logic.path);
-                    let bg = drop_hover_bg(theme, selected, dragging);
-                    let hover_bg = if dragging {
-                        theme.accent.alpha(0.16)
-                    } else {
-                        theme.muted
-                    };
-                    let modified = format_timestamp(entry.logic.modified_ms);
-                    let size = size_text(entry);
-                    let mode = select_mode(ui);
-                    let cut = extras.cut_paths.contains(&entry.logic.path);
-                    let (icon_resp, response) = ui
-                        .row()
-                        .w_fill()
-                        .h(row_h)
-                        .px(12)
-                        .gap(8)
-                        .items_center()
-                        .bg(bg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .children_with_response(|ui| {
-                            let (_, icon_resp) = ui
-                                .row()
-                                .size(18.0 * scale, row_h)
-                                .items_center()
-                                .justify_center()
-                                .children_with_response(|ui| {
-                                    if let Some(bitmap) = &bitmap {
-                                        {
-                                            let (tw, th) =
-                                                fit_thumbnail(bitmap, 18.0 * scale, 18.0 * scale);
-                                            ui.image(bitmap).size(tw, th)
-                                        }
-                                        .alt(format_args!("drag {}", entry.logic.name));
-                                    } else {
-                                        show_icon(
-                                            ui,
-                                            &fallback,
-                                            16.0 * scale,
-                                            format_args!("drag {}", entry.logic.name),
-                                        );
-                                    }
-                                });
-                            let name_text = ui.text(&entry.logic.name).text_size(theme.font_size);
-                            let name_text = if cut {
-                                name_text.text_color(theme.muted)
+        .show_with_header(
+            header_h,
+            |ui| {
+                // 表头：低矮单行，左对齐列名，与数据行同步横向滚动，拖动列间隔线调整列宽。
+                ui.row()
+                    .w_fill()
+                    .min_w(content_w)
+                    .h(header_h)
+                    .px(PAD_X)
+                    .gap(0)
+                    .items_center()
+                    .bg(theme.muted)
+                    .children(|ui| {
+                        let labels = [
+                            ("fileList.name", crate::logic::sort::SortField::Name),
+                            ("fileList.modified", crate::logic::sort::SortField::Modified),
+                            ("fileList.size", crate::logic::sort::SortField::Size),
+                            ("fileList.kind", crate::logic::sort::SortField::Type),
+                        ];
+                        for (index, (label_key, field)) in labels.iter().enumerate() {
+                            let active = sort.sort_field == *field;
+                            // 排序列只显示方向箭头，列名不做高亮，保持和普通列同样的外观。
+                            let label = if active {
+                                format!(
+                                    "{} {}",
+                                    tr0(label_key),
+                                    if sort.sort_ascending { "▲" } else { "▼" }
+                                )
                             } else {
-                                name_text
+                                tr0(label_key)
                             };
-                            name_text.truncate().w((widths[0] - 32.0).max(60.0));
-                            ui.text(modified).text_sm().muted().w(widths[1]);
-                            ui.text(size)
-                                .text_sm()
-                                .muted()
-                                .w(widths[2])
-                                .text_align(Align::End);
-                            ui.text(entry.kind_str())
-                                .text_sm()
-                                .muted()
-                                .truncate()
-                                .w_fill();
-                            icon_resp
-                        });
-                    let drag = register_entry_drag_drop(
-                        ui,
-                        &response,
-                        &icon_resp,
-                        entry,
-                        &current_dir,
-                        &selected_ordered,
-                        actions,
-                    );
-                    if drag.clicked() {
-                        actions.push(PaneAction::Select {
-                            path: entry.logic.path.clone(),
-                            index: Some(*flat),
-                            mode,
-                        });
+                            let button = ui
+                                .button(label)
+                                .tiny()
+                                .ghost()
+                                .align_start()
+                                .w(widths[index])
+                                .response();
+                            if button.clicked() {
+                                sort_click = Some(*field);
+                            }
+                            let handle = ui
+                                .canvas(COL_GAP, header_h)
+                                .aria_label(format_args!("Resize {}", tr0(label_key)))
+                                .paint(|p| {
+                                    let (w, h) = p.size();
+                                    let bar_h = (h * 0.55).max(10.0);
+                                    let x = ((w - 1.0) * 0.5).floor();
+                                    let y = (h - bar_h) * 0.5;
+                                    let color = p.theme().border;
+                                    p.rounded(Rect::new(x, y, 1.0, bar_h), 0.5, color);
+                                });
+                            if handle.hovered() {
+                                ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
+                            }
+                            if handle.pressed() && col_drag.is_none() {
+                                if let Some((px, _)) = pointer {
+                                    col_drag = Some((index, px, col_widths[index]));
+                                }
+                            }
+                        }
+                    });
+            },
+            |ui, row_index| {
+                let Some(row) = rows.get(row_index) else {
+                    return;
+                };
+                match row {
+                    ListRow::Header(group_index) => {
+                        let Some(group) = groups.get(*group_index) else {
+                            return;
+                        };
+                        let title = group_title(&group.key);
+                        let expanded = !collapsed.contains(&group.key);
+                        let (_, response) = ui
+                            .row()
+                            .w_fill()
+                            .min_w(content_w)
+                            .h(row_h)
+                            .px(PAD_X)
+                            .gap(6)
+                            .items_center()
+                            .children_with_response(|ui| {
+                                let chevron = glyph_for_color(
+                                    ui,
+                                    if expanded {
+                                        "chevron-down"
+                                    } else {
+                                        "chevron-right"
+                                    },
+                                    theme.muted_foreground,
+                                    14.0,
+                                );
+                                show_icon_decorative(ui, &chevron, 10.0 * scale);
+                                ui.text(title).text_sm().font_medium().muted();
+                            });
+                        if response.clicked() {
+                            actions.push(PaneAction::ToggleGroup(group.key.clone()));
+                        }
                     }
-                    if drag.double_clicked() {
-                        actions.push(PaneAction::Open {
-                            path: entry.logic.path.clone(),
-                            is_dir: entry.is_dir(),
-                        });
+                    ListRow::Entry { entry_idx, flat } => {
+                        let Some(entry) = entries.get(*entry_idx) else {
+                            return;
+                        };
+                        let bitmap = entry_bitmap(
+                            entry,
+                            images,
+                            pending,
+                            thumbnail_settings,
+                            device_pixel_ratio,
+                            18.0 * scale as f64,
+                        );
+                        let fallback = descriptor_for(ui, &entry.icon, 16.0 * scale);
+                        let selected = selected_paths.contains(&entry.logic.path);
+                        let bg = drop_hover_bg(theme, selected, dragging);
+                        let hover_bg = if dragging {
+                            theme.accent.alpha(0.16)
+                        } else {
+                            theme.muted
+                        };
+                        let modified = format_timestamp(entry.logic.modified_ms);
+                        let size = size_text(entry);
+                        let mode = select_mode(ui);
+                        let cut = extras.cut_paths.contains(&entry.logic.path);
+                        let (icon_resp, response) = ui
+                            .row()
+                            .w_fill()
+                            .min_w(content_w)
+                            .h(row_h)
+                            .px(PAD_X)
+                            .gap(COL_GAP)
+                            .items_center()
+                            .bg(bg)
+                            .hover(move |style| style.bg(hover_bg))
+                            .children_with_response(|ui| {
+                                let icon_resp = ui
+                                    .row()
+                                    .w(widths[0])
+                                    .h(row_h)
+                                    .gap(6)
+                                    .items_center()
+                                    .overflow_hidden()
+                                    .children(|ui| {
+                                        let (_, icon_resp) = ui
+                                            .row()
+                                            .size(18.0 * scale, row_h)
+                                            .items_center()
+                                            .justify_center()
+                                            .children_with_response(|ui| {
+                                                if let Some(bitmap) = &bitmap {
+                                                    {
+                                                        let (tw, th) = fit_thumbnail(
+                                                            bitmap,
+                                                            18.0 * scale,
+                                                            18.0 * scale,
+                                                        );
+                                                        ui.image(bitmap).size(tw, th)
+                                                    }
+                                                    .alt(format_args!("drag {}", entry.logic.name));
+                                                } else {
+                                                    show_icon(
+                                                        ui,
+                                                        &fallback,
+                                                        16.0 * scale,
+                                                        format_args!("drag {}", entry.logic.name),
+                                                    );
+                                                }
+                                            });
+                                        let name_text =
+                                            ui.text(&entry.logic.name).text_size(theme.font_size);
+                                        let name_text = if cut {
+                                            name_text.text_color(theme.muted)
+                                        } else {
+                                            name_text
+                                        };
+                                        name_text.truncate().w_fill();
+                                        icon_resp
+                                    });
+                                ui.text(modified).text_sm().muted().truncate().w(widths[1]);
+                                ui.text(size).text_sm().muted().truncate().w(widths[2]);
+                                ui.text(entry.kind_str())
+                                    .text_sm()
+                                    .muted()
+                                    .truncate()
+                                    .w(widths[3]);
+                                icon_resp
+                            });
+                        if response.hovered() {
+                            ui.tooltip(&response, &entry.logic.name);
+                        }
+                        let drag = register_entry_drag_drop(
+                            ui,
+                            &response,
+                            &icon_resp,
+                            entry,
+                            &current_dir,
+                            &selected_ordered,
+                            actions,
+                        );
+                        if drag.clicked() {
+                            actions.push(PaneAction::Select {
+                                path: entry.logic.path.clone(),
+                                index: Some(*flat),
+                                mode,
+                            });
+                        }
+                        if drag.double_clicked() {
+                            actions.push(PaneAction::Open {
+                                path: entry.logic.path.clone(),
+                                is_dir: entry.is_dir(),
+                            });
+                        }
+                        capture_row(
+                            extras,
+                            &entry.logic.path,
+                            &response,
+                            &icon_resp,
+                            entry.is_dir(),
+                            Some(*flat),
+                            actions,
+                        );
                     }
-                    capture_row(
-                        extras,
-                        &entry.logic.path,
-                        &response,
-                        &icon_resp,
-                        entry.is_dir(),
-                        Some(*flat),
-                        actions,
-                    );
                 }
-            }
-        });
-    capture_background(extras, &response, actions);
+            },
+        );
+    pane.col_drag = col_drag;
+    if let Some(field) = sort_click {
+        actions.push(PaneAction::SetSortField(field));
+    }
+    capture_background(ui, pane, extras, &response, actions);
     register_background_drop(ui, &response, &current_dir, actions);
     pane.viewport_height = response.rect().h;
     pane.content_width = response.rect().w;
@@ -572,11 +768,12 @@ fn render_grid(
 ) {
     let theme = ui.theme();
     let scale = view_scale_at(pane.view_scale_index) as f32;
-    // 格子收紧到 96（图标 44），相邻图标间距比原来 120 的格子明显减小。
-    let cell_w = 96.0 * scale;
-    let cell_h = 96.0 * scale;
-    let header_h = 30.0 * scale;
     let icon_size = 44.0 * scale;
+    let label_size = theme.text_size(ctx.icon_label_size * scale);
+    // 格子至少容纳首行 8 个汉字，字号或缩放变大时同步加宽。
+    let cell_w = icon_cell_width(96.0 * scale, label_size);
+    let cell_h = (icon_size + 4.0 + label_size * 3.0 + 8.0).max(96.0 * scale);
+    let header_h = 30.0 * scale;
     // 每行列数按当前可用宽度减去左右留白、再按格子宽度和格间距算出来；
     // 窗口缩放、多窗格与 cmd+/- 改格子尺寸时都会跟着变化，不固定列数。
     const GRID_GAP: f32 = 2.0;
@@ -700,7 +897,7 @@ fn render_grid(
                                     .w(cell_w)
                                     .h(cell_h)
                                     .items_center()
-                                    .justify_center()
+                                    .justify_start()
                                     .gap(4)
                                     .rounded_md()
                                     .bg(bg)
@@ -729,17 +926,26 @@ fn render_grid(
                                                     );
                                                 }
                                             });
+                                        let label_w = (cell_w - 8.0).max(40.0);
+                                        let label = {
+                                            let font = cpui::Font::ui(label_size);
+                                            let fonts = ui.font_system();
+                                            icon_label_text(&entry.logic.name, label_w, &|s| {
+                                                fonts.measure(font, s)
+                                            })
+                                        };
                                         let name_text = ui
-                                            .text(&entry.logic.name)
-                                            .text_size(ctx.icon_label_size * scale);
+                                            .text(label)
+                                            .text_size(ctx.icon_label_size * scale)
+                                            .aria_label(&entry.logic.name);
                                         let name_text = if cut {
                                             name_text.text_color(theme.muted)
                                         } else {
                                             name_text
                                         };
                                         name_text
-                                            .truncate()
-                                            .w((cell_w - 8.0).max(40.0))
+                                            .line_clamp(2)
+                                            .w(label_w)
                                             .text_align(Align::Center);
                                         icon_resp
                                     });
@@ -779,7 +985,7 @@ fn render_grid(
                 }
             }
         });
-    capture_background(extras, &response, actions);
+    capture_background(ui, pane, extras, &response, actions);
     register_background_drop(ui, &response, &current_dir, actions);
     pane.grid_columns = cols;
     pane.content_width = response.rect().w;
@@ -812,7 +1018,7 @@ fn render_columns(
     }
     let theme = ui.theme();
     let scale = view_scale_at(pane.view_scale_index) as f32;
-    let row_h = 30.0 * scale;
+    let row_h = (theme.font_size + 17.0).max(30.0) * scale;
     let col_w = 220.0 * scale;
     let column_count = pane.columns.len();
     let current_dir = pane.path.clone();
@@ -924,7 +1130,8 @@ fn render_columns(
                                                     );
                                                 }
                                             });
-                                        let name_text = ui.text(&entry.logic.name).text_sm();
+                                        let name_text =
+                                            ui.text(&entry.logic.name).text_size(theme.font_size);
                                         let name_text = if cut {
                                             name_text.text_color(theme.muted)
                                         } else {
@@ -980,7 +1187,7 @@ fn render_columns(
                     });
             }
         });
-    capture_background(extras, &response, actions);
+    capture_background(ui, pane, extras, &response, actions);
     register_background_drop(ui, &response, &current_dir, actions);
     pane.viewport_height = response.rect().h;
 }
@@ -995,7 +1202,7 @@ fn render_tree(
 ) {
     let theme = ui.theme();
     let scale = view_scale_at(pane.view_scale_index) as f32;
-    let row_h = 30.0 * scale;
+    let row_h = (theme.font_size + 17.0).max(30.0) * scale;
     let scroll_row = pane
         .pending_scroll
         .take()
@@ -1109,7 +1316,7 @@ fn render_tree(
                 }
             }
         });
-    capture_background(extras, &response, actions);
+    capture_background(ui, pane, extras, &response, actions);
     register_background_drop(ui, &response, &current_dir, actions);
     pane.viewport_height = response.rect().h;
     keep_scroll(
@@ -1406,10 +1613,13 @@ fn render_gallery(
         // ponytail: 只渲染当前项前后各 5 个格子；需要手动滚缩略图条时再换成滚动偏移窗口。
         let window_start = index.saturating_sub(5);
         let window_end = (index + 6).min(flat_indices.len());
+        let label_size = theme.text_size(ctx.icon_label_size);
+        let cell_w = icon_cell_width(84.0 * scale, label_size);
+        let strip_h = (48.0 * scale + 4.0 + label_size * 3.0 + 16.0).max(104.0 * scale);
         ui.scroll()
             .flex_row()
             .w_fill()
-            .h(104.0 * scale)
+            .h(strip_h)
             .gap(8)
             .px(12)
             .py(8)
@@ -1441,10 +1651,10 @@ fn render_gallery(
                     };
                     let (icon_resp, cell) = ui
                         .column()
-                        .w(84.0 * scale)
+                        .w(cell_w)
                         .h_fill()
                         .items_center()
-                        .justify_center()
+                        .justify_start()
                         .gap(4)
                         .rounded_md()
                         .bg(bg)
@@ -1472,10 +1682,19 @@ fn render_gallery(
                                         );
                                     }
                                 });
-                            ui.text(&item.logic.name)
+                            let label_w = (cell_w - 8.0).max(40.0);
+                            let label = {
+                                let font = cpui::Font::ui(label_size);
+                                let fonts = ui.font_system();
+                                icon_label_text(&item.logic.name, label_w, &|s| {
+                                    fonts.measure(font, s)
+                                })
+                            };
+                            ui.text(label)
                                 .text_size(ctx.icon_label_size)
-                                .truncate()
-                                .w(76.0 * scale)
+                                .aria_label(&item.logic.name)
+                                .line_clamp(2)
+                                .w(label_w)
                                 .text_align(Align::Center);
                             icon_resp
                         });
@@ -1509,7 +1728,7 @@ fn render_gallery(
                 }
             });
     });
-    capture_background(extras, &response, actions);
+    capture_background(ui, pane, extras, &response, actions);
     register_background_drop(ui, &response, &current_dir, actions);
     pane.viewport_height = response.rect().h;
 }
@@ -1528,5 +1747,34 @@ mod tests {
         assert_eq!(fit_thumbnail(&square, 64.0, 64.0), (64.0, 64.0));
         let photo = Bitmap::from_rgba(800, 200, vec![0u8; 800 * 200 * 4]).unwrap();
         assert_eq!(fit_thumbnail(&photo, 320.0, 240.0), (320.0, 80.0));
+    }
+
+    #[test]
+    fn icon_label_uses_two_lines_and_keeps_suffix_when_truncated() {
+        let measure = |text: &str| text.chars().count() as f32 * 10.0;
+        assert_eq!(icon_label_text("short.txt", 100.0, &measure), "short.txt");
+        assert_eq!(
+            icon_label_text("abcdefghijklmno", 100.0, &measure),
+            "abcdefghijklmno"
+        );
+        let name = "a_very_long_file_name_with_a_suffix.pdf";
+        let label = icon_label_text(name, 100.0, &measure);
+        assert!(label.contains('…'), "{label}");
+        assert!(label.ends_with(".pdf"), "{label}");
+        assert!(label.starts_with("a_very"), "{label}");
+        assert!(fits_lines(&label, 100.0, 2, &measure), "{label}");
+    }
+
+    #[test]
+    fn icon_label_first_line_keeps_eight_cjk_characters() {
+        let measure = |text: &str| text.chars().count() as f32 * 10.0;
+        let name = "这是一个非常非常长的中文文件名.pdf";
+        let width = 100.0;
+        let label = icon_label_text(name, width, &measure);
+        let head = label.split('…').next().unwrap_or_default();
+        assert!(head.chars().count() >= 8, "{label}");
+        assert!(label.ends_with(".pdf"), "{label}");
+        assert!(fits_lines(&label, width, 2, &measure), "{label}");
+        assert!(icon_cell_width(84.0, 12.0) - 8.0 >= 8.0 * 12.0);
     }
 }

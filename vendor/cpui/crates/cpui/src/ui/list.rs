@@ -157,6 +157,7 @@ impl<'a> Ui<'a> {
             style: Style::column().w_fill(),
             stick_to_end: false,
             setup: ScrollSetup::default(),
+            content_width: None,
         }
     }
 
@@ -582,6 +583,7 @@ pub struct List<'u, 'a> {
     style: Style,
     stick_to_end: bool,
     setup: ScrollSetup,
+    content_width: Option<f32>,
 }
 
 impl<'u, 'a> List<'u, 'a> {
@@ -806,6 +808,13 @@ impl<'u, 'a> List<'u, 'a> {
         self
     }
 
+    /// Sets a minimum row content width, enabling a horizontal scrollbar when the list is
+    /// narrower than `width`.
+    pub fn content_width(mut self, width: impl Length) -> Self {
+        self.content_width = Some(width.px().max(0.0));
+        self
+    }
+
     /// Brings the list to rest with a row's start at its start: once the user stops
     /// scrolling it, it glides to the nearest, as a carousel or a paged list does. Scrolling from
     /// code leaves it where it puts it.
@@ -913,6 +922,46 @@ impl<'u, 'a> List<'u, 'a> {
         self.plan(None).show(row)
     }
 
+    /// Places a sticky header band above the list that scrolls horizontally in lockstep with the
+    /// rows when [`content_width`](List::content_width) overflows the list's width.
+    pub fn show_with_header(
+        self,
+        header_height: impl Length,
+        header: impl FnOnce(&mut Ui<'a>),
+        row: impl FnMut(&mut Ui<'a>, usize),
+    ) -> Response {
+        let id = self.ui.next_id(Kind::List);
+        let header_h = header_height.px().max(1.0);
+        let offset = self.ui.scroll_state(across(id), self.ui.has_corner(id)).offset;
+        let band = Style {
+            clip: true,
+            ..self.setup.make_room(Style::column().w_fill().h(header_h), true, false)
+        };
+        let band = self.ui.open(band, Content::Box);
+        let scale = self.ui.effective_scale();
+        self.ui.ctx.tree.nodes[band as usize].scroll = (scroll_px(offset, scale), 0);
+        self.ui.pan(band);
+        self.ui.ctx.followers.push((id, band));
+        header(self.ui);
+        self.ui.ctx.tree.close();
+
+        let rows = Rows {
+            count: self.count,
+            height: self.height,
+            key: None,
+            stick_to_end: self.stick_to_end,
+            sideways: Some((id, self.content_width.unwrap_or(0.0))),
+        };
+        let plan = self.ui.plan_rows(rows, self.setup);
+        KeyedList {
+            ui: self.ui,
+            plan,
+            style: self.style,
+            setup: self.setup,
+        }
+        .show(row)
+    }
+
     /// Names each row by something that stays with it, such as a message's number, for rows that
     /// come and go. When rows are added or removed above the view, as when older messages load,
     /// the rows in view stay where they are, and what a row holds, such as keyboard focus, stays
@@ -943,12 +992,13 @@ impl<'u, 'a> List<'u, 'a> {
     }
 
     fn plan(self, key: Option<RowScope<'_>>) -> KeyedList<'u, 'a> {
+        let sideways = self.content_width.map(|width| (self.ui.next_id(Kind::List), width));
         let rows = Rows {
             count: self.count,
             height: self.height,
             key,
             stick_to_end: self.stick_to_end,
-            sideways: None,
+            sideways,
         };
         let plan = self.ui.plan_rows(rows, self.setup);
         KeyedList {

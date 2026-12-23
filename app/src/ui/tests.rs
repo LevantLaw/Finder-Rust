@@ -2,6 +2,70 @@ use super::settings::{can_move_to, default_new_file_name};
 use super::tr0;
 
 #[test]
+fn builtin_open_with_includes_finder_and_terminal() {
+    for bundle_id in [
+        "fkfinder.builtin.reveal-in-finder",
+        "fkfinder.builtin.open-in-terminal",
+        "com.apple.finder",
+        "com.apple.Terminal",
+    ] {
+        assert!(super::is_builtin_open_with(bundle_id), "{bundle_id}");
+    }
+    assert!(!super::is_builtin_open_with("com.example.app"));
+}
+
+#[test]
+fn open_with_extension_reads_the_suffix_only() {
+    assert_eq!(
+        super::app_icons::open_with_extension("/tmp/Report.TXT").as_deref(),
+        Some("txt")
+    );
+    assert_eq!(
+        super::app_icons::open_with_extension("/tmp/.hidden").as_deref(),
+        None
+    );
+    assert_eq!(super::app_icons::open_with_extension("/tmp/noext"), None);
+}
+
+#[test]
+fn open_with_action_sets_default_only_with_an_extension_and_option() {
+    let always = super::open_with_action(
+        vec!["/tmp/a.txt".into()],
+        "com.example.app".into(),
+        Some("txt"),
+        true,
+    );
+    match always {
+        super::PaneAction::OpenWithAlways { extension, .. } => assert_eq!(extension, "txt"),
+        other => panic!("expected OpenWithAlways, got {other:?}"),
+    }
+    let plain = super::open_with_action(
+        vec!["/tmp/a.txt".into()],
+        "com.example.app".into(),
+        Some("txt"),
+        false,
+    );
+    assert!(matches!(plain, super::PaneAction::OpenWith { .. }));
+    let no_ext = super::open_with_action(
+        vec!["/tmp/noext".into()],
+        "com.example.app".into(),
+        None,
+        true,
+    );
+    assert!(matches!(no_ext, super::PaneAction::OpenWith { .. }));
+}
+
+#[test]
+fn open_with_action_maps_finder_and_terminal_to_directory_actions() {
+    let paths = vec!["/tmp/a.txt".to_string(), "/tmp/b.txt".to_string()];
+    let finder =
+        super::open_with_action(paths.clone(), "com.apple.finder".into(), Some("txt"), true);
+    assert!(matches!(finder, super::PaneAction::RevealInFinder { .. }));
+    let terminal = super::open_with_action(paths, "com.apple.Terminal".into(), Some("txt"), true);
+    assert!(matches!(terminal, super::PaneAction::OpenInTerminal { .. }));
+}
+
+#[test]
 fn can_move_to_excludes_self_parent_and_descendants() {
     let target = "/Users/me/Documents/a.txt".to_string();
     let targets = std::slice::from_ref(&target);

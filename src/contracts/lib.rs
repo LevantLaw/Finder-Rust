@@ -37,7 +37,10 @@ pub use dir::{
 pub use disk::{DiskInfo, DiskService};
 pub use entry::{EntryKind, FileEntry};
 pub use error::{AppError, ErrorCode};
-pub use icon::{FolderStyle, IconClassifier, IconDescriptor, ThumbnailFit};
+pub use icon::{
+    is_image_extension, is_raster_image_extension, is_svg_image_extension, FolderStyle,
+    IconClassifier, IconDescriptor, ThumbnailFit, RASTER_IMAGE_EXTENSIONS, SVG_IMAGE_EXTENSIONS,
+};
 pub use migrate::{MigrationService, MigrationStatus};
 pub use mindmap::{MindNode, Mindmap, MindmapParser};
 pub use network::{

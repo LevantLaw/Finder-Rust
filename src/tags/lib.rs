@@ -9,6 +9,7 @@ use contracts::{
     Tag, TagStore,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
 
 pub struct SqliteTags {
     conn: Mutex<Connection>,
@@ -84,6 +85,16 @@ impl SqliteTags {
             "analyzed_at_ms",
             "INTEGER NOT NULL DEFAULT 0",
         )?;
+        ensure_column(&conn, "tags", "usage_count", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column(&conn, "tags", "last_used_ms", "INTEGER NOT NULL DEFAULT 0")?;
+        // 旧库没有使用记录：用当前挂了该标签的文件数作为初始使用次数。
+        conn.execute(
+            "UPDATE tags SET usage_count = (
+                 SELECT COUNT(*) FROM file_tags WHERE file_tags.tag_id = tags.id
+             ) WHERE usage_count = 0",
+            [],
+        )
+        .map_err(db_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -303,6 +314,22 @@ impl TagStore for SqliteTags {
         rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
     }
 
+    fn list_tags_by_usage(&self) -> Result<Vec<Tag>, AppError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, color FROM tags
+                 ORDER BY usage_count DESC, last_used_ms DESC, name COLLATE NOCASE",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(row_to_tag(row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
     fn create_tag(&self, name: &str, color: Option<String>) -> Result<Tag, AppError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -368,6 +395,16 @@ impl TagStore for SqliteTags {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute_batch("BEGIN").map_err(db_err)?;
         let result = (|| -> Result<(), AppError> {
+            let existing: HashSet<i64> = {
+                let mut stmt = conn
+                    .prepare("SELECT tag_id FROM file_tags WHERE path = ?1")
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map(params![path], |row| row.get(0))
+                    .map_err(db_err)?;
+                rows.collect::<Result<HashSet<i64>, _>>().map_err(db_err)?
+            };
+            let mut counted: HashSet<i64> = HashSet::new();
             conn.execute("DELETE FROM file_tags WHERE path = ?1", params![path])
                 .map_err(db_err)?;
             for tag_id in tag_ids {
@@ -391,6 +428,15 @@ impl TagStore for SqliteTags {
                     params![path, numeric],
                 )
                 .map_err(db_err)?;
+                // 新挂上的标签记一次使用，用于下拉推荐的排序。
+                if !existing.contains(&numeric) && counted.insert(numeric) {
+                    conn.execute(
+                        "UPDATE tags SET usage_count = usage_count + 1, last_used_ms = ?1
+                         WHERE id = ?2",
+                        params![now_ms(), numeric],
+                    )
+                    .map_err(db_err)?;
+                }
             }
             Ok(())
         })();

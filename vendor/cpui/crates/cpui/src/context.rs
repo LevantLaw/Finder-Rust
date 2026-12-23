@@ -1389,7 +1389,13 @@ impl Context {
         (self.hot, self.hot_decoration, self.hot_tooltip) = (hot, decoration, tooltip);
         (self.hot_scroll, self.hot_edge) = (hot_scroll, hot_edge);
         self.reset_pass();
-        self.secondary = self.hot.filter(|_| self.input.secondary);
+        // 右键按下直接按按下坐标命中控件：触控板双指轻点常伴随滚动/触摸状态，
+        // 此时 hover 的 hot 为空，但坐标仍在目标上，不能因此丢掉右键。
+        self.secondary = if self.input.secondary {
+            self.hot.or_else(|| self.input.pointer.and_then(|at| self.pointer_hit(at).0))
+        } else {
+            None
+        };
         self.touch_begin();
         self.repaint = false;
         self.relayout = false;

@@ -2,8 +2,8 @@ use super::*;
 
 /// 解析真实目录路径（展开符号链接，与原生 Finder 进入目录时的路径语义一致）；
 /// 哨兵路径或不存在的路径保持原样。
-fn resolve_dir_path(path: String) -> String {
-    if path == HOME_PATH || path == TRASH_PATH {
+pub(super) fn resolve_dir_path(path: String) -> String {
+    if path == HOME_PATH || path == TRASH_PATH || is_tag_path(&path) {
         return path;
     }
     std::fs::canonicalize(&path)
@@ -13,7 +13,94 @@ fn resolve_dir_path(path: String) -> String {
 }
 
 impl FinderApp {
+    /// 标签虚拟位置对应的标签名；找不到（例如标签刚被删除）时返回 \`None\`。
+    pub(super) fn tag_name_for_path(&self, path: &str) -> Option<String> {
+        let id = tag_id_from_path(path)?;
+        self.home
+            .tags
+            .iter()
+            .chain(self.tags_cache.iter())
+            .find(|tag| tag.id == id)
+            .map(|tag| tag.name.clone())
+    }
+
     pub(super) fn start_load(&mut self, pool: usize, path: String, preserve_selection: bool) {
+        if let Some(tag_id) = tag_id_from_path(&path).map(str::to_owned) {
+            // 标签是虚拟位置：不监听目录，后台把带该标签的文件整理成普通条目交给窗格，
+            // 之后的排序、分组与布局完全沿用当前窗格设置。
+            let services = Arc::clone(&self.shared.services);
+            let sink = self.window_sink();
+            let pane = &mut self.window.panes[pool];
+            if let Some(old_id) = pane.request_id.take() {
+                services.cancel_request(old_id);
+            }
+            pane.cancel_flag.store(true, Ordering::Relaxed);
+            pane.request_seq += 1;
+            let seq = pane.request_seq;
+            let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            pane.cancel_flag = Arc::clone(&cancel_flag);
+            if let Some(old) = pane.watched_path.take() {
+                services.unwatch_directory(old);
+            }
+            pane.path = path.clone();
+            pane.loading = true;
+            pane.error = None;
+            pane.pending_replace = false;
+            pane.clear_entries();
+            pane.total = 0;
+            pane.selected_paths.clear();
+            pane.anchor_index = None;
+            pane.focus_index = None;
+            pane.anchor_path = None;
+            pane.focus_path = None;
+            pane.gallery_index = 0;
+            pane.pending_scroll = None;
+            pane.collapsed_groups.clear();
+            pane.tree_expanded.clear();
+            pane.tree_children.clear();
+            if pane.view_mode == ViewMode::Columns {
+                pane.reset_columns();
+            }
+            pane.request_id = Some(format!("finder-desktop-{pool}-{seq}"));
+            pane.dirty = true;
+            let event_path = path.clone();
+            let _ = thread::Builder::new()
+                .name("finder-tag-load".into())
+                .spawn(move || {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match services.paths_for_tag(tag_id) {
+                        Ok(paths) => {
+                            let entries = services.entries_for_paths(paths);
+                            if cancel_flag.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let total = entries.len() as u32;
+                            sink.send(AppEvent::DirBatch {
+                                pool,
+                                seq,
+                                path: event_path,
+                                entries,
+                                total,
+                                is_final: true,
+                            });
+                        }
+                        Err(err) => {
+                            if !cancel_flag.load(Ordering::Relaxed) {
+                                sink.send(AppEvent::DirFailed {
+                                    pool,
+                                    seq,
+                                    path: event_path,
+                                    code: err.code,
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                });
+            return;
+        }
         if path == HOME_PATH {
             // 主页是窗格里的特殊页面：不发起目录流式加载，也不注册目录监听。
             let services = Arc::clone(&self.shared.services);
@@ -36,6 +123,7 @@ impl FinderApp {
             pane.dirty = true;
             return;
         }
+        let path = resolve_dir_path(path);
         let services = Arc::clone(&self.shared.services);
         let sink = self.window_sink();
         let pane = &mut self.window.panes[pool];
@@ -166,6 +254,7 @@ impl FinderApp {
                             pool,
                             seq,
                             path: event_path,
+                            code: err.code,
                             message: err.to_string(),
                         });
                     }
@@ -253,7 +342,9 @@ impl FinderApp {
         self.window.panes[pool].history = push_history(&self.window.panes[pool].history, &path);
         self.window.panes[pool].omnibox = None;
         self.start_load(pool, path.clone(), false);
-        self.window.recent = add_recent(&self.window.recent, &path, 20);
+        if !is_tag_path(&path) {
+            self.window.recent = add_recent(&self.window.recent, &path, 20);
+        }
         self.schedule_session_save();
         self.load_directory_prefs(pool);
     }
@@ -274,7 +365,9 @@ impl FinderApp {
         };
         pane.omnibox = None;
         self.start_load(pool, path.clone(), false);
-        self.window.recent = add_recent(&self.window.recent, &path, 20);
+        if !is_tag_path(&path) {
+            self.window.recent = add_recent(&self.window.recent, &path, 20);
+        }
     }
 
     pub(super) fn go_forward(&mut self, pool: usize) {
@@ -288,7 +381,9 @@ impl FinderApp {
         };
         pane.omnibox = None;
         self.start_load(pool, path.clone(), false);
-        self.window.recent = add_recent(&self.window.recent, &path, 20);
+        if !is_tag_path(&path) {
+            self.window.recent = add_recent(&self.window.recent, &path, 20);
+        }
     }
 
     pub(super) fn go_up(&mut self, pool: usize) {
@@ -296,6 +391,10 @@ impl FinderApp {
         if path == TRASH_PATH {
             let home = self.home_dir.clone();
             self.navigate(pool, home);
+            return;
+        }
+        if is_tag_path(&path) {
+            self.navigate(pool, HOME_PATH.to_owned());
             return;
         }
         let parent = parent_path(&path);
@@ -399,6 +498,15 @@ impl FinderApp {
         }
     }
 
+    /// 分组顺序依赖当前语言的分组名，语言变化后所有窗口的窗格都需要重建。
+    pub(super) fn mark_all_panes_dirty(&mut self) {
+        self.for_each_window_context(|app| {
+            for pane in &mut app.window.panes {
+                pane.dirty = true;
+            }
+        });
+    }
+
     // ---------- 排序、过滤与视图 ----------
 
     pub(super) fn set_sort_field(&mut self, pool: usize, field: SortField) {
@@ -489,8 +597,13 @@ impl FinderApp {
     }
 
     pub(super) fn open_omnibox(&mut self, pool: usize) {
+        let path = self.window.panes[pool].path.clone();
+        let text = if is_tag_path(&path) {
+            self.tag_name_for_path(&path).unwrap_or(path)
+        } else {
+            display_path(&path, Some(&self.home_dir))
+        };
         let pane = &mut self.window.panes[pool];
-        let text = display_path(&pane.path, Some(&self.home_dir));
         pane.omnibox = Some(OmniboxState {
             text,
             focus_pending: true,

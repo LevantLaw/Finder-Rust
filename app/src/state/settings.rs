@@ -1,30 +1,7 @@
 //! 设置页数据、动作与状态。
 
 use super::*;
-use contracts::SandboxStatus;
 use std::collections::HashMap;
-
-/// 沙盒目录授权状态；启动时读一次，之后每次选择、撤销、重试都刷新。
-#[derive(Debug, Clone, Default)]
-pub struct SandboxState {
-    pub status: Option<SandboxStatus>,
-    pub loading: bool,
-    pub busy: bool,
-    pub error: Option<String>,
-    pub notice: Option<String>,
-    /// 待确认撤销的授权根。
-    pub confirm_revoke: Option<String>,
-}
-
-/// 沙盒区块渲染时记录的动作；渲染闭包不直接改应用状态。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SandboxAction {
-    ChooseFolder,
-    Revoke(String),
-    RevokeConfirmed,
-    RevokeCancelled,
-    Retry,
-}
 
 /// 快捷键冲突：待保存组合被另一条命令占用。`other_label` 用于冲突说明文案。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,10 +122,20 @@ pub struct GeneralData {
     pub manager_is_default: bool,
     pub manager_message: String,
     pub manager_status_known: bool,
+    /// 默认管理器的提示是否在等重启应用生效（用强调色显示）。
+    pub manager_restart_pending: bool,
     pub db_status: String,
     pub db_message: String,
     pub busy: bool,
     pub confirm_photo: bool,
+    /// macOS 系统权限逐项探测结果，顺序同 `PermissionKind::ALL`。
+    pub permissions: Vec<crate::permissions::PermissionState>,
+    /// Toast 显示时长选项（`"follow"` 跟随动作时长，或秒数如 `"4"`）。
+    pub notify_duration: String,
+    /// 各类操作是否弹 toast：文件操作、复制路径、其他。
+    pub notify_file_ops: bool,
+    pub notify_copy_path: bool,
+    pub notify_other: bool,
 }
 
 impl Default for GeneralData {
@@ -160,10 +147,16 @@ impl Default for GeneralData {
             manager_is_default: false,
             manager_message: String::new(),
             manager_status_known: false,
+            manager_restart_pending: false,
             db_status: String::new(),
             db_message: String::new(),
             busy: false,
             confirm_photo: false,
+            permissions: Vec::new(),
+            notify_duration: "follow".into(),
+            notify_file_ops: true,
+            notify_copy_path: true,
+            notify_other: true,
         }
     }
 }
@@ -174,6 +167,7 @@ pub struct AppearanceData {
     pub color_scheme: String,
     pub font_family: String,
     pub ui_font_size: u32,
+    pub pane_font_size: u32,
     pub icon_label_size: u32,
     pub restart_hint: bool,
 }
@@ -184,6 +178,7 @@ impl Default for AppearanceData {
             color_scheme: "system".into(),
             font_family: crate::logic::settings_model::DEFAULT_FONT_FAMILY.into(),
             ui_font_size: crate::logic::settings_model::DEFAULT_UI_FONT_SIZE,
+            pane_font_size: crate::logic::settings_model::DEFAULT_UI_FONT_SIZE,
             icon_label_size: crate::logic::settings_model::DEFAULT_ICON_LABEL_SIZE,
             restart_hint: false,
         }
@@ -264,33 +259,21 @@ impl Default for FilesData {
 /// 搜索页数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchData {
-    pub custom_folders: Vec<String>,
-    pub folder_draft: String,
     pub pinyin: bool,
     pub include_content: bool,
     pub hide_system: bool,
     pub hide_dot_files: bool,
     pub hide_dot_folders: bool,
-    pub index_status: String,
-    pub scanning: bool,
-    pub busy: bool,
-    pub message: Option<String>,
 }
 
 impl Default for SearchData {
     fn default() -> Self {
         Self {
-            custom_folders: Vec::new(),
-            folder_draft: String::new(),
             pinyin: true,
             include_content: true,
             hide_system: true,
             hide_dot_files: true,
             hide_dot_folders: true,
-            index_status: String::new(),
-            scanning: false,
-            busy: false,
-            message: None,
         }
     }
 }
@@ -361,6 +344,10 @@ pub struct AboutData {
     pub include_logs: bool,
     pub notice: Option<String>,
     pub busy: bool,
+    /// 是否自动检测更新（启动时检测，距上次检测超过 24 小时再检测一次）。
+    pub auto_check: bool,
+    /// 发现新版本后是否自动下载安装包。
+    pub auto_download: bool,
 }
 
 impl Default for AboutData {
@@ -379,6 +366,8 @@ impl Default for AboutData {
             include_logs: false,
             notice: None,
             busy: false,
+            auto_check: true,
+            auto_download: false,
         }
     }
 }
@@ -417,8 +406,8 @@ impl SettingsPageData {
     /// 从设置库读到的键值构造一页数据（不含服务附加状态）。
     pub fn from_settings(page: SettingsPage, read: &dyn Fn(&str) -> Option<String>) -> Self {
         use crate::logic::settings_model::{
-            resolve_icon_label_size, resolve_ui_font_size, FONT_FAMILY_KEY, FONT_FAMILY_OPTIONS,
-            FONT_ICON_LABEL_SIZE_KEY, FONT_UI_SIZE_KEY,
+            resolve_icon_label_size, resolve_pane_font_size, resolve_ui_font_size, FONT_FAMILY_KEY,
+            FONT_FAMILY_OPTIONS, FONT_ICON_LABEL_SIZE_KEY, FONT_PANE_SIZE_KEY, FONT_UI_SIZE_KEY,
         };
         use crate::logic::thumbnail::parse_bool_setting as bool_of;
         use crate::logic::thumbnail::{ThumbnailSettingKey, ThumbnailSettings};
@@ -426,6 +415,12 @@ impl SettingsPageData {
             SettingsPage::General => SettingsPageData::General(GeneralData {
                 language: read("app_language").unwrap_or_else(|| "system".into()),
                 hide_status_bar_icon: bool_of(read("app.hide_status_bar_icon").as_deref(), false),
+                notify_duration: read("toast_duration")
+                    .filter(|v| matches!(v.as_str(), "follow" | "3" | "4" | "6" | "8"))
+                    .unwrap_or_else(|| "follow".into()),
+                notify_file_ops: bool_of(read("toast_file_ops").as_deref(), true),
+                notify_copy_path: bool_of(read("toast_copy_path").as_deref(), true),
+                notify_other: bool_of(read("toast_other").as_deref(), true),
                 photo_location: bool_of(read("privacy.photo-location-network").as_deref(), false),
                 ..GeneralData::default()
             }),
@@ -441,6 +436,12 @@ impl SettingsPageData {
                 );
                 let icon_label_size = resolve_icon_label_size(
                     read(FONT_ICON_LABEL_SIZE_KEY).as_deref(),
+                    tier_stored.as_deref(),
+                    legacy_pt.as_deref(),
+                    legacy_preset.as_deref(),
+                );
+                let pane_font_size = resolve_pane_font_size(
+                    read(FONT_PANE_SIZE_KEY).as_deref(),
                     tier_stored.as_deref(),
                     legacy_pt.as_deref(),
                     legacy_preset.as_deref(),
@@ -468,6 +469,7 @@ impl SettingsPageData {
                     .into(),
                     font_family: family,
                     ui_font_size,
+                    pane_font_size,
                     icon_label_size,
                     restart_hint: false,
                 })
@@ -536,19 +538,13 @@ impl SettingsPageData {
                     ..FilesData::default()
                 })
             }
-            SettingsPage::Search => {
-                let raw = read("global_search_custom_folders").unwrap_or_default();
-                let custom_folders = crate::logic::search_model::parse_custom_folders(&raw);
-                SettingsPageData::Search(SearchData {
-                    custom_folders,
-                    pinyin: bool_of(read("SearchPinyinEnabled").as_deref(), true),
-                    include_content: bool_of(read("SearchIncludeContent").as_deref(), true),
-                    hide_system: bool_of(read("HideSystemFiles").as_deref(), true),
-                    hide_dot_files: bool_of(read("HideDotFiles").as_deref(), true),
-                    hide_dot_folders: bool_of(read("HideDotFolders").as_deref(), true),
-                    ..SearchData::default()
-                })
-            }
+            SettingsPage::Search => SettingsPageData::Search(SearchData {
+                pinyin: bool_of(read("SearchPinyinEnabled").as_deref(), true),
+                include_content: bool_of(read("SearchIncludeContent").as_deref(), true),
+                hide_system: bool_of(read("HideSystemFiles").as_deref(), true),
+                hide_dot_files: bool_of(read("HideDotFiles").as_deref(), true),
+                hide_dot_folders: bool_of(read("HideDotFolders").as_deref(), true),
+            }),
             SettingsPage::OpenWith => SettingsPageData::OpenWith(OpenWithData::default()),
             SettingsPage::Integrations => SettingsPageData::Integrations(IntegrationsData {
                 file_delivery_enabled: bool_of(read("file_delivery_enabled").as_deref(), false),
@@ -559,7 +555,11 @@ impl SettingsPageData {
                 shortcuts: Vec::new(),
                 hints_enabled: bool_of(read("shortcut_hints_enabled").as_deref(), true),
             }),
-            SettingsPage::About => SettingsPageData::About(AboutData::default()),
+            SettingsPage::About => SettingsPageData::About(AboutData {
+                auto_check: bool_of(read("update_auto_check").as_deref(), true),
+                auto_download: bool_of(read("update_auto_download").as_deref(), false),
+                ..AboutData::default()
+            }),
         }
     }
 
@@ -571,6 +571,10 @@ impl SettingsPageData {
                 "app_language" => d.language = value.to_owned(),
                 "app.hide_status_bar_icon" => d.hide_status_bar_icon = b,
                 "privacy.photo-location-network" => d.photo_location = b,
+                "toast_duration" => d.notify_duration = value.to_owned(),
+                "toast_file_ops" => d.notify_file_ops = b,
+                "toast_copy_path" => d.notify_copy_path = b,
+                "toast_other" => d.notify_other = b,
                 _ => return false,
             },
             SettingsPageData::Appearance(d) => match key {
@@ -585,6 +589,12 @@ impl SettingsPageData {
                     Ok(size) => {
                         d.icon_label_size =
                             crate::logic::settings_model::clamp_icon_label_size(size)
+                    }
+                    Err(_) => return false,
+                },
+                "pane_font_size_px" => match value.trim().parse::<u32>() {
+                    Ok(size) => {
+                        d.pane_font_size = crate::logic::settings_model::clamp_ui_font_size(size)
                     }
                     Err(_) => return false,
                 },
@@ -644,7 +654,11 @@ impl SettingsPageData {
                 "shortcut_hints_enabled" => d.hints_enabled = b,
                 _ => return false,
             },
-            SettingsPageData::About(_) => return false,
+            SettingsPageData::About(d) => match key {
+                "update_auto_check" => d.auto_check = b,
+                "update_auto_download" => d.auto_download = b,
+                _ => return false,
+            },
         };
         true
     }
@@ -705,12 +719,37 @@ fn normalize_sort_priority(raw: Option<&str>) -> String {
     .to_owned()
 }
 
+/// 关于页版本更新的阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Downloaded,
+    Failed,
+}
+
+/// 关于页版本更新状态（应用级，切换页面或重开设置窗口不丢）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateView {
+    pub phase: UpdatePhase,
+    pub version: String,
+    pub notes: String,
+    pub release_url: String,
+    pub asset_url: Option<String>,
+    pub download_path: Option<String>,
+    pub error: Option<String>,
+}
+
 /// 设置页渲染时记录的待确认对话框。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAlert {
-    ClearIndex,
     ResetAllShortcuts,
     PhotoLocationConfirm,
+    RestartToUpdate,
 }
 
 /// 设置页渲染时记录的动作；渲染闭包不直接改应用状态。
@@ -730,6 +769,8 @@ pub enum SettingsAction {
         value: String,
     },
     LanguageChanged(String),
+    /// 点开某项 macOS 权限对应的系统设置面板。
+    OpenPermission(crate::permissions::PermissionKind),
     PhotoLocationToggle(bool),
     PhotoLocationConfirmed,
     PhotoLocationCancelled,
@@ -739,6 +780,7 @@ pub enum SettingsAction {
     SaveTheme,
     FontFamilyChanged(String),
     UiFontSizeChanged(u32),
+    PaneFontSizeChanged(u32),
     IconLabelSizeChanged(u32),
     ChooseStartPath,
     GroupDraftChanged(String),
@@ -762,14 +804,6 @@ pub enum SettingsAction {
     OpenWithLabelCommit(i64),
     NewAppLabelChanged(String),
     AddOpenWithApp,
-    SearchFolderDraftChanged(String),
-    AddSearchFolder,
-    RemoveSearchFolder(String),
-    ChooseSearchFolder,
-    BuildIndex,
-    ClearIndex,
-    ClearIndexConfirmed,
-    ClearIndexCancelled,
     SetDefaultApp {
         extension: String,
         bundle_id: String,
@@ -786,6 +820,27 @@ pub enum SettingsAction {
     LocalSendStart,
     LocalSendStop,
     OpenGithub,
+    /// 打开用户数据目录（关于页）。
+    OpenDataDir,
+    /// 关于页：展开或收起更新内容。
+    ToggleAboutNotes,
+    /// 跳转到某个工作台页面（设置页「工作台」里的入口）。
+    OpenWorkspace(crate::workspace::WorkspacePage),
+    /// 打开工具页并切到指定页签（设置页「工作台」里的入口）。
+    OpenToolsTab(ToolsTab),
+    /// 关于页：立即检查更新。
+    CheckUpdate,
+    /// 关于页：发现新版本后开始下载安装包。
+    StartUpdateDownload,
+    /// 关于页：下载失败后重试。
+    RetryUpdate,
+    /// 关于页：点击「重启并更新」后打开确认框。
+    RestartToUpdateRequested,
+    /// 关于页：下载完成后的「重启并更新」确认。
+    RestartToUpdateConfirmed,
+    RestartToUpdateCancelled,
+    /// 关于页顶部「返回」：回到进入关于页之前的设置页。
+    AboutBack,
     /// 迁移区块动作，转交 `FinderApp::handle_migration_action`。
     Migration(MigrationAction),
     HintsToggle(bool),
@@ -830,12 +885,22 @@ pub struct SettingsState {
     pub draft_id: Option<String>,
     /// 最近一次写入的默认应用（扩展名、bundle id）；测试用。
     pub last_default_app: Option<(String, String)>,
-    /// 搜索索引是否已被清除过；测试用。
-    pub index_cleared: bool,
     /// 最近一次尝试保存的快捷键（命令 id、绑定串）；测试用。
     pub last_shortcut_attempt: Option<(String, String)>,
     /// 乐观写入前的旧值，失败回滚时使用。
     pub pending_previous: HashMap<String, String>,
+    /// 最近一次点开关请求打开的权限项；测试用。
+    pub last_opened_permission: Option<crate::permissions::PermissionKind>,
+    /// 关于页的版本更新状态。
+    pub update: UpdateView,
+    /// 是否已发起过一次启动自动检查。
+    pub update_checked_once: bool,
+    /// 当前这次更新检查是否由用户手动触发。
+    pub update_check_manual: bool,
+    /// 关于页「更新内容」是否展开。
+    pub about_notes_open: bool,
+    /// 进入关于页之前所在的设置页，「返回」按钮回到这里。
+    pub previous_page: SettingsPage,
 }
 
 impl SettingsState {

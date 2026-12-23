@@ -13,6 +13,7 @@ contracts.workspace = true
 fs-core.workspace = true
 rename.workspace = true
 search.workspace = true
+system.workspace = true
 tags.workspace = true
 network.workspace = true
 delivery.workspace = true
@@ -22,3 +23,7 @@ serde_json.workspace = true
 [[test]]
 name = "integration"
 path = "integration.rs"
+
+[[test]]
+name = "perf"
+path = "perf.rs"

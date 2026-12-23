@@ -43,6 +43,9 @@ const KIND_LABELS: &[(&str, &str)] = &[
 ];
 
 fn file_type_label(key: &str) -> &'static str {
+    if key.starts_with("code-") {
+        return "源代码";
+    }
     KIND_LABELS
         .iter()
         .find(|(k, _)| *k == key)
@@ -329,6 +332,15 @@ mod tests {
                 }
             ),
             "图像"
+        );
+        assert_eq!(
+            kind_label(
+                EntryKind::File,
+                &IconDescriptor::FileType {
+                    key: "code-rs".to_string()
+                }
+            ),
+            "源代码"
         );
         assert_eq!(
             kind_label(EntryKind::Directory, &IconDescriptor::Folder),

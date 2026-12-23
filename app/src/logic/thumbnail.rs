@@ -137,7 +137,7 @@ pub fn thumbnail_category_for_icon_key(key: Option<&str>) -> Option<ThumbnailCat
         "pdf" => Some(ThumbnailCategory::Pdf),
         "doc" | "sheet" | "slide" => Some(ThumbnailCategory::Office),
         "text" | "markdown" => Some(ThumbnailCategory::Text),
-        "image" => Some(ThumbnailCategory::Image),
+        "image" | "webimage" => Some(ThumbnailCategory::Image),
         "audio" => Some(ThumbnailCategory::Audio),
         "video" => Some(ThumbnailCategory::Video),
         _ => None,
@@ -285,6 +285,10 @@ mod tests {
     fn thumbnail_category_maps_icon_keys() {
         assert_eq!(
             thumbnail_category(&entry("file", "image", "fileType")),
+            Some(ThumbnailCategory::Image)
+        );
+        assert_eq!(
+            thumbnail_category(&entry("file", "webimage", "fileType")),
             Some(ThumbnailCategory::Image)
         );
         assert_eq!(

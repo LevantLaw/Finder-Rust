@@ -25,6 +25,7 @@ use crate::style::Style;
 pub struct DescriptionList<'u, 'a> {
     ui: &'u mut Ui<'a>,
     vertical: bool,
+    fixed_labels: bool,
 }
 
 /// Declares the items of a [`DescriptionList`], passed to the closure of
@@ -42,6 +43,7 @@ pub struct DescriptionList<'u, 'a> {
 /// ```
 pub struct DescriptionListUi<'u, 'a> {
     ui: &'u mut Ui<'a>,
+    fixed_labels: bool,
 }
 
 /// A label waiting for its value; created by [`DescriptionListUi::item`].
@@ -59,6 +61,7 @@ pub struct DescriptionListUi<'u, 'a> {
 pub struct DescriptionItem<'u, 'a> {
     ui: &'u mut Ui<'a>,
     label: Range<u32>,
+    fixed_labels: bool,
 }
 
 impl Debug for DescriptionList<'_, '_> {
@@ -111,6 +114,7 @@ impl<'a> Ui<'a> {
         DescriptionList {
             ui: self,
             vertical: false,
+            fixed_labels: false,
         }
     }
 }
@@ -133,6 +137,25 @@ impl<'a> DescriptionList<'_, 'a> {
         self
     }
 
+    /// Keeps each label on one line, in a column as wide as the widest label, and lets only
+    /// values wrap or stack. Use it for details panels whose width changes, where wrapping a
+    /// field name would make the list hard to scan.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.description_list().fixed_labels().children(|list| {
+    ///     list.item("Created").text("12 May 2026");
+    ///     list.item("Where").text("~/Documents/Invoices");
+    /// });
+    /// # });
+    /// ```
+    pub fn fixed_labels(mut self) -> Self {
+        self.fixed_labels = true;
+        self
+    }
+
     /// Declares the items with `f`, returning what it returns.
     ///
     /// # Examples
@@ -148,14 +171,21 @@ impl<'a> DescriptionList<'_, 'a> {
     /// # });
     /// ```
     pub fn children<R>(self, f: impl FnOnce(&mut DescriptionListUi<'_, 'a>) -> R) -> R {
-        let DescriptionList { ui, vertical } = self;
+        let DescriptionList {
+            ui,
+            vertical,
+            fixed_labels,
+        } = self;
         let gap = ui.ctx.theme.spacing * 1.5;
         let id = ui.next_id(Kind::Container);
         let node = ui.open(Style::column().w_fill().gap(gap), Content::Box);
         let list = &mut ui.ctx.tree.nodes[node as usize];
-        list.pairs = PairLayout::List { stacked: vertical };
+        list.pairs = PairLayout::List {
+            stacked: vertical,
+            fixed_labels,
+        };
         list.yields = true;
-        let result = ui.nested(id, |ui| f(&mut DescriptionListUi { ui }));
+        let result = ui.nested(id, |ui| f(&mut DescriptionListUi { ui, fixed_labels }));
         ui.ctx.tree.close();
         ui.describe(id, node, accesskit::Role::DescriptionList);
         result
@@ -177,7 +207,11 @@ impl<'a> DescriptionListUi<'_, 'a> {
     /// ```
     pub fn item(&mut self, label: impl Display) -> DescriptionItem<'_, 'a> {
         let label = self.ui.push_text(label);
-        DescriptionItem { ui: self.ui, label }
+        DescriptionItem {
+            ui: self.ui,
+            label,
+            fixed_labels: self.fixed_labels,
+        }
     }
 
     /// Identifies the items in `f` by `key`. Use a stable key for each item that can move,
@@ -201,7 +235,12 @@ impl<'a> DescriptionListUi<'_, 'a> {
         key: impl Hash,
         f: impl FnOnce(&mut DescriptionListUi<'_, 'a>) -> R,
     ) -> R {
-        self.ui.key(key, |ui| f(&mut DescriptionListUi { ui }))
+        self.ui.key(key, |ui| {
+            f(&mut DescriptionListUi {
+                ui,
+                fixed_labels: self.fixed_labels,
+            })
+        })
     }
 }
 
@@ -221,6 +260,23 @@ impl<'a> DescriptionItem<'_, 'a> {
         self.place(true, |ui| {
             // As wide as its place, so that a long word such as a path breaks in it.
             ui.text(text).w_fill();
+        });
+    }
+
+    /// Places the item with `text` as its value, selectable and wrapped to the place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.description_list().children(|list| {
+    ///     list.item("Where").selectable_text("/Users/me/Notes");
+    /// });
+    /// # });
+    /// ```
+    pub fn selectable_text(self, text: impl Display) {
+        self.place(true, |ui| {
+            ui.text(text).w_fill().selectable();
         });
     }
 
@@ -249,7 +305,11 @@ impl<'a> DescriptionItem<'_, 'a> {
     }
 
     fn place<R>(self, text_value: bool, f: impl FnOnce(&mut Ui<'a>) -> R) -> R {
-        let DescriptionItem { ui, label } = self;
+        let DescriptionItem {
+            ui,
+            label,
+            fixed_labels,
+        } = self;
         let t = ui.ctx.theme;
         let id = ui.next_id(Kind::Field);
         let row = ui.open(
@@ -258,11 +318,13 @@ impl<'a> DescriptionItem<'_, 'a> {
         );
         ui.ctx.tree.nodes[row as usize].pairs = PairLayout::Row;
         let size = ui.text_size.unwrap_or(t.font_size);
-        let term = ui.label_text(label.clone(), size, t.muted_foreground, true);
-        // Labels can break long words, but leave an em for readable horizontal layout.
-        let node = &mut ui.ctx.tree.nodes[term as usize];
-        node.yields = true;
-        node.style = node.style.min_w(node.content.0.min(size));
+        let term = ui.label_text(label.clone(), size, t.muted_foreground, !fixed_labels);
+        if !fixed_labels {
+            // Labels can break long words, but leave an em for readable horizontal layout.
+            let node = &mut ui.ctx.tree.nodes[term as usize];
+            node.yields = true;
+            node.style = node.style.min_w(node.content.0.min(size));
+        }
         ui.describe(id.with("label"), term, accesskit::Role::Term).label = label;
         let value = ui.open(Style::column().w_fill(), Content::Box);
         // Text values can break long words; custom widgets keep their layout minimum.
