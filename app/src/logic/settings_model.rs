@@ -34,7 +34,7 @@ pub const FONT_ICON_LABEL_SIZE_KEY: &str = "icon_label_size_px";
 /// 窗格内文件名字号（像素）。
 pub const FONT_PANE_SIZE_KEY: &str = "pane_font_size_px";
 pub const DEFAULT_UI_FONT_SIZE: u32 = 13;
-pub const DEFAULT_ICON_LABEL_SIZE: u32 = 12;
+pub const DEFAULT_ICON_LABEL_SIZE: u32 = 11;
 pub const MIN_UI_FONT_SIZE: u32 = 10;
 pub const MAX_UI_FONT_SIZE: u32 = 22;
 pub const MIN_ICON_LABEL_SIZE: u32 = 8;
@@ -74,7 +74,16 @@ pub fn resolve_icon_label_size(
 ) -> u32 {
     match parse_px(stored) {
         Some(value) => clamp_icon_label_size(value),
-        None => resolve_font_size_tier(tier_stored, legacy_pt, legacy_preset).sm_size() as u32,
+        None => {
+            let has_tier = [tier_stored, legacy_pt, legacy_preset]
+                .iter()
+                .any(|raw| raw.map(str::trim).is_some_and(|value| !value.is_empty()));
+            if has_tier {
+                resolve_font_size_tier(tier_stored, legacy_pt, legacy_preset).sm_size() as u32
+            } else {
+                DEFAULT_ICON_LABEL_SIZE
+            }
+        }
     }
 }
 
@@ -91,7 +100,7 @@ pub fn resolve_pane_font_size(
     }
 }
 
-pub const DEFAULT_FONT_FAMILY: &str = "system";
+pub const DEFAULT_FONT_FAMILY: &str = "pingfang-sc";
 
 pub const DEFAULT_FONT_STACK: &str =
     "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", sans-serif";
@@ -416,12 +425,10 @@ mod tests {
         assert_eq!(effective_variant(ColorScheme::System, false), "light");
         assert_eq!(effective_variant(ColorScheme::System, true), "dark");
 
-        assert_eq!(resolve_font_stack(None), DEFAULT_FONT_STACK);
-        assert_eq!(resolve_font_stack(Some("   ")), DEFAULT_FONT_STACK);
-        assert_eq!(
-            resolve_font_stack(Some(" pingfang-sc ")),
-            font_family_stack("pingfang-sc").unwrap()
-        );
+        let pingfang = font_family_stack("pingfang-sc").unwrap();
+        assert_eq!(resolve_font_stack(None), pingfang);
+        assert_eq!(resolve_font_stack(Some("   ")), pingfang);
+        assert_eq!(resolve_font_stack(Some(" pingfang-sc ")), pingfang);
         assert_eq!(resolve_font_stack(Some("unknown")), DEFAULT_FONT_STACK);
 
         assert_eq!(

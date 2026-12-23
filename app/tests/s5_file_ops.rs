@@ -168,6 +168,23 @@ fn escape_cancels_cut_state() {
 }
 
 #[test]
+fn toolbar_up_button_opens_parent() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-toolbar-up");
+    let parent = fixture
+        .root
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    harness.click(Role::Button, &tr0("toolbar.up"));
+    wait_for(&mut harness, "toolbar up opens parent", |harness| {
+        harness.app.current_path() == parent
+    });
+}
+
+#[test]
 fn copy_writes_selected_files_to_system_clipboard_bridge() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -600,6 +617,9 @@ fn context_menu_entry_order_matches_original() {
     let fixture = Fixture::new("s5-context-order");
     std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
     std::fs::create_dir_all(fixture.root.join("Docs")).unwrap();
+    let helper = fixture.db_root.join("ShellBridge");
+    std::fs::write(&helper, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::env::set_var("FINDER_RUST_BRIDGE_HELPER", &helper);
     let app = FinderApp::with_language(Some("en"));
     let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
     wait_for(&mut harness, "home listing", |harness| {
@@ -1076,4 +1096,42 @@ fn context_menu_right_click_anywhere_in_grid_cell_targets_entry() {
                 .is_none()
         });
     }
+}
+
+#[test]
+fn folder_selection_shows_total_size_in_status_and_info() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s5-folder-size");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    std::fs::create_dir_all(fixture.root.join("Docs/nested")).unwrap();
+    std::fs::write(fixture.root.join("Docs/nested/data.bin"), vec![0u8; 2048]).unwrap();
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    harness
+        .ctx
+        .set_keymap(finder_desktop::shortcuts::build_keymap());
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some() && harness.find(Role::Label, "Docs").is_some()
+    });
+    harness.click(Role::Label, "Docs");
+    wait_for(&mut harness, "folder selection size", |harness| {
+        harness.app.selected_paths().len() == 1 && harness.app.selection_bytes() == Some(2048)
+    });
+    assert!(harness.find(Role::Label, "1 selected · 2 KB").is_some());
+    harness.click(Role::Button, "Get Info");
+    wait_for(&mut harness, "folder info size", |harness| {
+        harness.find(Role::Label, "文件夹 · 2 KB").is_some()
+    });
+    harness.shortcut(Shortcut::parse("cmd-a").unwrap());
+    wait_for(&mut harness, "multi selection folder size", |harness| {
+        harness.app.selected_paths().len() == 2
+            && harness.app.selection_bytes() == Some(2049)
+            && harness.app.info_selection_bytes() == Some(2049)
+    });
+    let summaries = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter(|element| element.name() == Some("2 selected · 2 KB"))
+        .count();
+    assert_eq!(summaries, 2);
 }

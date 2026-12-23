@@ -60,9 +60,9 @@ impl Default for ThumbnailSettings {
     fn default() -> Self {
         Self {
             document_thumbnails: true,
-            document_thumbnails_pdf: true,
-            document_thumbnails_office: true,
-            document_thumbnails_text: true,
+            document_thumbnails_pdf: false,
+            document_thumbnails_office: false,
+            document_thumbnails_text: false,
             document_thumbnails_image: true,
             document_thumbnails_audio: true,
             document_thumbnails_video: true,
@@ -247,7 +247,8 @@ pub fn apply_thumbnail_settings(
         let Some(value) = raw.get(&key) else {
             continue;
         };
-        let parsed = parse_bool_setting(value.as_deref(), true);
+        let fallback = current.get(key);
+        let parsed = parse_bool_setting(value.as_deref(), fallback);
         if next.get(key) != parsed {
             next.set(key, parsed);
             changed = true;
@@ -448,7 +449,7 @@ mod tests {
         let raw = BTreeMap::from([
             (ThumbnailSettingKey::Video, Some("false".to_owned())),
             (ThumbnailSettingKey::Image, Some("1".to_owned())),
-            (ThumbnailSettingKey::Pdf, None),
+            (ThumbnailSettingKey::Pdf, Some("true".to_owned())),
         ]);
         let (next, changed) = apply_thumbnail_settings(&current, &raw);
         assert!(changed);

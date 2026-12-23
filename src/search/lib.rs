@@ -294,10 +294,11 @@ fn auto_analysis_enabled(inner: &Inner) -> bool {
     let Some(settings) = inner.settings.get() else {
         return false;
     };
-    matches!(
-        settings.get_setting("ai_analysis_enabled"),
-        Ok(Some(value)) if value.eq_ignore_ascii_case("true")
-    )
+    match settings.get_setting("ai_analysis_enabled") {
+        Ok(None) => true,
+        Ok(Some(value)) => !value.eq_ignore_ascii_case("false"),
+        Err(_) => false,
+    }
 }
 
 /// 图片需要自动分析时运行 Vision 分析并写入存储；返回是否更新了分析结果。

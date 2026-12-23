@@ -16,11 +16,12 @@ use contracts::{
 };
 
 /// 并发工作线程上限：大量小文件时把逐文件的元数据开销分散到多个线程。
-const MAX_WORKERS: usize = 4;
+const MAX_WORKERS: usize = 8;
 
 /// 按索引并发执行 `run`，结果按原顺序返回；任一线程发现取消时尽快停止其余项。
 fn parallel_map<T: Send>(
     count: usize,
+    max_workers: usize,
     control: &dyn OperationControl,
     run: impl Fn(usize) -> Result<T, AppError> + Sync,
 ) -> Result<Vec<Result<T, AppError>>, AppError> {
@@ -28,7 +29,7 @@ fn parallel_map<T: Send>(
         .map(|n| n.get())
         .unwrap_or(1)
         .min(count)
-        .min(MAX_WORKERS);
+        .min(max_workers.clamp(1, MAX_WORKERS));
     if workers <= 1 {
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
@@ -91,6 +92,8 @@ pub struct FsOps {
     trash_map_path: PathBuf,
     /// 是否调用系统 NSFileManager 移入废纸篓；测试用 `with_trash_dir` 时走本地目录模拟。
     native_trash: bool,
+    /// 用户设置的文件任务并行上限，实际线程数仍受 CPU 核心数和任务数限制。
+    max_workers: AtomicUsize,
 }
 
 impl Default for FsOps {
@@ -110,6 +113,7 @@ impl FsOps {
             trash_dir: home.join(".Trash"),
             trash_map_path: default_trash_map_path(&home),
             native_trash: cfg!(target_os = "macos"),
+            max_workers: AtomicUsize::new(MAX_WORKERS),
         }
     }
 
@@ -123,7 +127,18 @@ impl FsOps {
             trash_dir,
             trash_map_path,
             native_trash: false,
+            max_workers: AtomicUsize::new(MAX_WORKERS),
         }
+    }
+
+    /// 设置文件任务并行上限，超出范围的值会被夹到 1 到 `MAX_WORKERS`。
+    pub fn set_max_workers(&self, workers: usize) {
+        self.max_workers
+            .store(workers.clamp(1, MAX_WORKERS), Ordering::Relaxed);
+    }
+
+    fn max_workers(&self) -> usize {
+        self.max_workers.load(Ordering::Relaxed)
     }
 
     fn load_trash_map(&self) -> BTreeMap<String, String> {
@@ -163,7 +178,7 @@ impl FsOps {
         }
         let canonical_cache: Mutex<std::collections::HashMap<PathBuf, Option<PathBuf>>> =
             Mutex::new(std::collections::HashMap::new());
-        let results = parallel_map(sources.len(), control, |index| {
+        let results = parallel_map(sources.len(), self.max_workers(), control, |index| {
             transfer_one(
                 Path::new(&sources[index]),
                 dest_dir,
@@ -308,7 +323,7 @@ impl FileOps for FsOps {
         let mut report = OpReport::default();
         let mut map = self.load_trash_map();
         let mut map_changed = false;
-        let results = parallel_map(paths.len(), &NoopControl, |index| {
+        let results = parallel_map(paths.len(), self.max_workers(), &NoopControl, |index| {
             let source = &paths[index];
             let path = Path::new(source);
             if source == "/" {

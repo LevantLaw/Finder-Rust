@@ -464,7 +464,7 @@ fn keyboard_selection_and_status() {
     assert_eq!(harness.app.selected_paths(), vec![subdir.clone()]);
     assert!(label_names(&harness)
         .iter()
-        .any(|name| name == "1 selected"));
+        .any(|name| name.starts_with("1 selected")));
 
     harness.key(Key::Down);
     harness.frame();
@@ -1059,7 +1059,7 @@ fn thumbnail_settings_are_loaded_from_setting_keys() {
     assert!(settings.document_thumbnails);
     assert!(!settings.document_thumbnails_image);
     assert!(!settings.document_thumbnails_video);
-    assert!(settings.document_thumbnails_pdf);
+    assert!(!settings.document_thumbnails_pdf);
 
     let mut harness = Harness::with(Setup::new().size(1100.0, 700.0), app);
     wait_for(&mut harness, "home listing", |harness| {
@@ -1633,33 +1633,33 @@ fn grid_columns_follow_width_zoom_and_panes() {
             && harness.find(Role::Label, "file-00.txt").is_some()
     });
     // 1200 宽、默认缩放下是 8 列（格子至少容纳首行 8 个汉字，左右各留 8）。
-    wait_for(&mut harness, "grid 8 cols", |harness| {
-        harness.app.pane(0).grid_columns == 8
+    wait_for(&mut harness, "grid 9 cols", |harness| {
+        harness.app.pane(0).grid_columns == 9
     });
 
     // 窗口变窄：每行列数跟着可视区域宽度变少，恢复宽度后变回来。
     harness.resize(900.0, 700.0);
-    wait_for(&mut harness, "grid 5 cols after resize", |harness| {
-        harness.app.pane(0).grid_columns == 5
+    wait_for(&mut harness, "grid 6 cols after resize", |harness| {
+        harness.app.pane(0).grid_columns == 6
     });
     harness.resize(1200.0, 800.0);
-    wait_for(&mut harness, "grid 8 cols after restore", |harness| {
-        harness.app.pane(0).grid_columns == 8
+    wait_for(&mut harness, "grid 9 cols after restore", |harness| {
+        harness.app.pane(0).grid_columns == 9
     });
 
     // cmd+ / cmd- 放大缩小图标与文件名，每行列数随之减少、恢复。
     harness.shortcut(Shortcut::parse("cmd-shift-=").unwrap());
+    wait_for(&mut harness, "grid 8 cols zoom in", |harness| {
+        harness.app.pane(0).grid_columns == 8
+    });
+    harness.shortcut(Shortcut::parse("cmd-shift-=").unwrap());
     wait_for(&mut harness, "grid 7 cols zoom in", |harness| {
         harness.app.pane(0).grid_columns == 7
     });
-    harness.shortcut(Shortcut::parse("cmd-shift-=").unwrap());
-    wait_for(&mut harness, "grid 6 cols zoom in", |harness| {
-        harness.app.pane(0).grid_columns == 6
-    });
     harness.shortcut(Shortcut::parse("cmd--").unwrap());
     harness.shortcut(Shortcut::parse("cmd--").unwrap());
-    wait_for(&mut harness, "grid 8 cols zoom back", |harness| {
-        harness.app.pane(0).grid_columns == 8
+    wait_for(&mut harness, "grid 9 cols zoom back", |harness| {
+        harness.app.pane(0).grid_columns == 9
     });
 
     // 多窗格：每个窗格按自己的可用宽度算列数。

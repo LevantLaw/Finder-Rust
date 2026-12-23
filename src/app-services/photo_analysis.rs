@@ -8,7 +8,7 @@ use contracts::{
 pub fn ai_analysis_enabled(settings: &dyn SettingsStore) -> Result<bool, AppError> {
     Ok(settings
         .get_setting("ai_analysis_enabled")?
-        .is_some_and(|value| value.eq_ignore_ascii_case("true")))
+        .is_none_or(|value| !value.eq_ignore_ascii_case("false")))
 }
 
 fn photo_source_stamp(path: &str) -> (i64, i64) {
@@ -103,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_analysis_defaults_to_disabled() {
+    fn ai_analysis_defaults_to_enabled() {
         let settings = settings::SqliteSettings::open_in_memory().unwrap();
         let store = tags::SqliteTags::open_in_memory().unwrap();
         let search = search::SqliteSearch::open_in_memory().unwrap();
@@ -111,11 +111,8 @@ mod tests {
             calls: AtomicUsize::new(0),
             result: Ok(photo_analysis("/tmp/not-used.png")),
         };
-        let err =
-            analyze_photo(&settings, &analyzer, &store, &search, "/tmp/not-used.png").unwrap_err();
-        assert_eq!(err.code, ErrorCode::Unsupported);
-        assert_eq!(analyzer.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(search.status().unwrap().indexed, 0);
+        assert!(analyze_photo(&settings, &analyzer, &store, &search, "/tmp/not-used.png").is_ok());
+        assert_eq!(analyzer.calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -520,6 +520,9 @@ fn render_permissions(ui: &mut Ui<'_>, d: &GeneralData, actions: &mut Vec<Settin
             }
         });
         note(ui, &tr0("permissions.hint"));
+        if d.permissions.iter().any(|state| !state.granted) {
+            note(ui, &tr0("permissions.restart_hint"));
+        }
     });
 }
 
@@ -1067,14 +1070,15 @@ fn render_files(
         group(ui, |ui| {
             row(ui, tr0("tasks.concurrency"), None, |ui| {
                 if ui
-                    .slider(&mut value, 1..=4)
+                    .number_input(&mut value, 1..=8)
                     .step(1)
+                    .small()
+                    .w(96)
                     .aria_label(tr0("tasks.concurrency"))
                     .changed()
                 {
                     actions.push(SettingsAction::ConcurrencyChanged(value));
                 }
-                ui.text(value.to_string()).text_sm();
             });
             ui.separator();
             row(ui, tr0("settings.select_after_paste"), None, |ui| {

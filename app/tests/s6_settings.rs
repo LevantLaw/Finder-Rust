@@ -195,7 +195,7 @@ fn general_switch_persists() {
             .app
             .setting_value("app.hide_status_bar_icon")
             .as_deref()
-            == Some("true")
+            == Some("false")
     });
 }
 
@@ -373,7 +373,7 @@ fn shortcut_record_save_takes_effect() {
     let (_fixture, mut harness) = setup("s6c-record");
     open_settings(&mut harness);
     open_page(&mut harness, "p2.page.shortcuts");
-    let record = "⌘+F";
+    let record = "⌘ F";
     wait_for(&mut harness, "search.page shortcut row", |harness| {
         harness.find(Role::Button, record).is_some()
     });
@@ -422,7 +422,7 @@ fn shortcut_conflict_cancel_and_confirm() {
     let (_fixture, mut harness) = setup("s6c-conflict");
     open_settings(&mut harness);
     open_page(&mut harness, "p2.page.shortcuts");
-    let path_row = "⌘+L";
+    let path_row = "⌘ L";
     wait_for(&mut harness, "nav.path shortcut row", |harness| {
         harness.find(Role::Button, path_row).is_some()
     });
@@ -451,8 +451,8 @@ fn shortcut_conflict_cancel_and_confirm() {
         Some("cmd+l")
     );
 
-    // 先给对方（search.page，默认 ⌘+F）设一个自定义绑定 ⌘+⇧+K，再让 nav.path 抢它。
-    let page_row = "⌘+F";
+    // 先给对方（search.page，默认 ⌘ F）设一个自定义绑定 ⌘ ⇧ K，再让 nav.path 抢它。
+    let page_row = "⌘ F";
     wait_for(&mut harness, "page row", |harness| {
         harness.find(Role::Button, page_row).is_some()
     });
@@ -469,7 +469,7 @@ fn shortcut_conflict_cancel_and_confirm() {
         harness.app.shortcut_binding("search.page").as_deref() == Some("cmd+shift+k")
     });
 
-    // nav.path 录制成对方自定义的 ⌘+⇧+K → 冲突 → 确认替换。
+    // nav.path 录制成对方自定义的 ⌘ ⇧ K → 冲突 → 确认替换。
     let replace = tr0("settings.shortcuts.conflict-replace");
     harness.click(Role::Button, path_row);
     harness.frame();
@@ -522,7 +522,7 @@ fn shortcut_conflict_replace_default_other_fails_with_error() {
     let (_fixture, mut harness) = setup("s6c-conflict-default");
     open_settings(&mut harness);
     open_page(&mut harness, "p2.page.shortcuts");
-    let path_row = "⌘+L";
+    let path_row = "⌘ L";
     wait_for(&mut harness, "nav.path shortcut row", |harness| {
         harness.find(Role::Button, path_row).is_some()
     });
@@ -565,7 +565,7 @@ fn shortcut_reset_to_default() {
     let (_fixture, mut harness) = setup("s6c-reset");
     open_settings(&mut harness);
     open_page(&mut harness, "p2.page.shortcuts");
-    let record = "⌘+F";
+    let record = "⌘ F";
     wait_for(&mut harness, "search.page shortcut row", |harness| {
         harness.find(Role::Button, record).is_some()
     });
@@ -890,5 +890,22 @@ fn workspace_page_channels_open_tools_and_network() {
         !harness.app.settings_is_open()
             && harness.app.workspace_page() == Some(WorkspacePage::Tools)
             && harness.app.tools_state().tab == ToolsTab::Photos
+    });
+}
+
+#[test]
+fn files_page_concurrency_number_input_is_adjustable() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("s6c-concurrency");
+    open_settings(&mut harness);
+    open_page(&mut harness, "p2.page.files");
+    let label = tr0("tasks.concurrency");
+    wait_for(&mut harness, "concurrency input", |harness| {
+        harness.find(Role::SpinButton, &label).is_some()
+    });
+    harness.click(Role::SpinButton, &label);
+    harness.key(Key::Up);
+    wait_for(&mut harness, "concurrency written", |harness| {
+        harness.app.setting_value("FileTaskConcurrency").as_deref() == Some("5")
     });
 }

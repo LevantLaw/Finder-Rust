@@ -14,6 +14,7 @@ impl FinderApp {
         let mut actions: Vec<PaneAction> = Vec::new();
         let mut home_actions: Vec<HomeAction> = Vec::new();
         let mut popup = false;
+        let keymap = self.keymap_cache.clone();
         let (_, root) = {
             let pane = &mut self.window.panes[pool];
             // 与普通窗格一致：整体圆角，多窗格时每个窗格画轮廓、仅活动窗格高亮，单窗格不参与高亮。
@@ -35,6 +36,7 @@ impl FinderApp {
                         super::pane::ToolbarPath {
                             home_dir: &home_dir,
                             tag_name: None,
+                            keymap: &keymap,
                         },
                         active,
                         compact,

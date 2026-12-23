@@ -493,6 +493,12 @@ pub enum AppEvent {
         op_id: u64,
         result: Result<crate::logic::update::ReleaseInfo, AppError>,
     },
+    /// 窗格选区（含文件夹）的总占用字节数，后台统计完成后回填到对应窗格。
+    SelectionSizeLoaded {
+        pane: usize,
+        key: String,
+        bytes: u64,
+    },
     /// 关于页下载安装包的结果；`path` 为保存位置。
     UpdateDownloaded {
         op_id: u64,

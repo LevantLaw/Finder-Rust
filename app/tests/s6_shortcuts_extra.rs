@@ -214,8 +214,8 @@ fn new_command_recording_checks_conflicts_and_takes_effect() {
     harness.click(Role::Link, &tr0("p2.page.shortcuts"));
     harness.frame();
 
-    // file.new 默认绑定 ⌘+⌥+N。
-    let new_file_row = "⌘+⌥+N";
+    // file.new 默认绑定 ⌘ ⌥ N。
+    let new_file_row = "⌘ ⌥ N";
     assert!(
         scroll_to(&mut harness, Role::Button, new_file_row),
         "file.new shortcut row not reachable"

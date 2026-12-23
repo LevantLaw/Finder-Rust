@@ -122,7 +122,7 @@ fn key_label(key: &str) -> String {
     }
 }
 
-/// 把绑定串转成设置页展示格式，例如 cmd+ctrl+k → ⌘+⌃+K。
+/// 把绑定串转成设置页展示格式，例如 cmd+ctrl+k → ⌘ ⌃ K。
 pub fn format_binding_display(binding: &str) -> String {
     if binding.is_empty() {
         return String::new();
@@ -145,7 +145,7 @@ pub fn format_binding_display(binding: &str) -> String {
     if !key_text.is_empty() {
         labels.push(key_text);
     }
-    labels.join("+")
+    labels.join(" ")
 }
 
 fn is_modifier_key(key: &str) -> bool {
@@ -789,10 +789,10 @@ mod tests {
 
     #[test]
     fn format_binding_display_symbols() {
-        assert_eq!(format_binding_display("cmd+ctrl+k"), "⌘+⌃+K");
-        assert_eq!(format_binding_display("cmd+shift+alt+arrowup"), "⌘+⌥+⇧+↑");
-        assert_eq!(format_binding_display("cmd+="), "⌘+=");
-        assert_eq!(format_binding_display("cmd+["), "⌘+[");
+        assert_eq!(format_binding_display("cmd+ctrl+k"), "⌘ ⌃ K");
+        assert_eq!(format_binding_display("cmd+shift+alt+arrowup"), "⌘ ⌥ ⇧ ↑");
+        assert_eq!(format_binding_display("cmd+="), "⌘ =");
+        assert_eq!(format_binding_display("cmd+["), "⌘ [");
         assert_eq!(format_binding_display("space"), "Space");
         assert_eq!(format_binding_display("backspace"), "⌫");
     }
@@ -875,7 +875,7 @@ mod tests {
             },
             Some("cmd+shift+.")
         ));
-        assert_eq!(format_binding_display("cmd+shift+."), "⌘+⇧+.");
+        assert_eq!(format_binding_display("cmd+shift+."), "⌘ ⇧ .");
         assert_eq!(
             binding_from_key_event(&with_mods(".", None)),
             Some("cmd+shift+.".to_owned())

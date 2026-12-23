@@ -348,7 +348,7 @@ mod tests {
             FontSizes {
                 ui: 13,
                 pane: 13,
-                icon_label: 12,
+                icon_label: 11,
             }
         );
         let custom = FakeSettings(HashMap::from([

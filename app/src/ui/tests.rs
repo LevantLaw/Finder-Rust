@@ -148,3 +148,20 @@ fn navigate_resolves_symlink_directory_to_canonical_path() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn shortcut_tooltips_use_symbols_and_consistent_layout() {
+    assert_eq!(super::binding_tooltip("Copy", "cmd+c"), "Copy (⌘ C)");
+    assert_eq!(super::binding_tooltip("Up", "cmd+arrowup"), "Up (⌘ ↑)");
+    let shortcut = cpui::Shortcut::parse("cmd-shift-.").unwrap();
+    assert_eq!(super::format_shortcut_symbols(&shortcut), "⌘ ⇧ .");
+    let keymap = super::build_keymap();
+    assert_eq!(
+        super::command_tooltip(&keymap, "Back", super::Command::Back),
+        "Back (⌘ [)"
+    );
+    assert_eq!(
+        super::command_tooltip(&keymap, "Copy", super::Command::Copy),
+        "Copy (⌘ C)"
+    );
+}

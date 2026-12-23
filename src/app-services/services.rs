@@ -47,6 +47,7 @@ pub struct FinderServices {
     pub settings: Arc<dyn SettingsStore>,
     pub settings_store: Arc<SqliteSettings>,
     pub ops: Arc<dyn contracts::FileOps>,
+    fs_ops: Arc<FsOps>,
     pub tasks: Arc<dyn contracts::TaskQueue>,
     pub preview: Arc<dyn contracts::Previewer>,
     pub mindmap: Arc<dyn contracts::MindmapParser>,
@@ -165,7 +166,16 @@ impl FinderServices {
             Arc::new(MigrationManager::new(Arc::clone(&settings)));
         let network: Arc<dyn contracts::NetworkService> =
             Arc::new(NetworkManager::new(Arc::clone(&settings)));
-        let ops: Arc<dyn contracts::FileOps> = Arc::new(FsOps::new());
+        let fs_ops = Arc::new(FsOps::new());
+        let concurrency = settings
+            .get_setting("FileTaskConcurrency")
+            .ok()
+            .flatten()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .map(|value| value.clamp(1, 8))
+            .unwrap_or(4);
+        fs_ops.set_max_workers(concurrency);
+        let ops: Arc<dyn contracts::FileOps> = fs_ops.clone();
         let tasks: Arc<dyn contracts::TaskQueue> =
             Arc::new(TaskRunner::with_tags(Arc::clone(&ops), Arc::clone(&tags)));
         let watcher = match DirectoryWatcher::new(on_directory_changed) {
@@ -182,6 +192,7 @@ impl FinderServices {
             settings,
             settings_store,
             ops,
+            fs_ops,
             tasks,
             folder_stats: Arc::new(fs_core::stats::FolderStatsCache::new()),
             preview: Arc::new(PreviewService),
@@ -589,6 +600,11 @@ impl FinderServices {
 
     pub fn file_hash(&self, path: String) -> Result<String, AppError> {
         file_ops::file_hash(&path)
+    }
+
+    /// 更新文件任务的并行上限；设置页保存后立即生效。
+    pub fn set_ops_concurrency(&self, workers: usize) {
+        self.fs_ops.set_max_workers(workers);
     }
 
     /// 统计文件夹大小与类型分布；命中缓存时不遍历磁盘。

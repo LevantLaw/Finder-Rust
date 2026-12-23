@@ -440,6 +440,7 @@ impl FinderApp {
         let mut requests: Vec<(String, TaskActionKind)> = Vec::new();
         let mut actions: Vec<PaneAction> = Vec::new();
         let mut popup = false;
+        let mut open_permissions = false;
         let (_, top_bar_response) = ui
             .row()
             .w_fill()
@@ -464,9 +465,25 @@ impl FinderApp {
                     .children(|ui| {
                         // 顶栏按钮比原来的窗格第二行稍大一号（默认 Medium：高 32、图标槽 15）。
                         let icon_size = theme.font_size + 2.0;
+                        if ui.window_size().0 >= 760.0
+                            && self.permissions.iter().any(|state| !state.granted)
+                            && ui
+                                .button(tr0("permissions.topbar_button"))
+                                .small()
+                                .tooltip(tr0("permissions.topbar_tip"))
+                                .clicked()
+                        {
+                            open_permissions = true;
+                        }
                         if pane_path == TRASH_PATH {
                             let trash_icon = glyph_for(ui, "trash", icon_size);
-                            if ui.button(tr0("ui.362")).icon(trash_icon).danger().clicked() {
+                            if ui
+                                .button(tr0("ui.362"))
+                                .icon(trash_icon)
+                                .danger()
+                                .small()
+                                .clicked()
+                            {
                                 actions.push(PaneAction::FileAction(FileAction::EmptyTrash));
                             }
                         }
@@ -620,7 +637,11 @@ impl FinderApp {
                             .button(tr0("preview-title"))
                             .icon(preview_icon)
                             .icon_only()
-                            .tooltip(tr0("preview-title"))
+                            .tooltip(command_tooltip(
+                                &self.keymap_cache,
+                                &tr0("preview-title"),
+                                Command::TogglePreview,
+                            ))
                             .when(preview_active, |button| button.primary())
                             .when(!preview_active, |button| button.ghost())
                             .clicked()
@@ -644,7 +665,11 @@ impl FinderApp {
                             .button(tr0("shortcut.view.toggleHidden"))
                             .icon(hidden_icon)
                             .icon_only()
-                            .tooltip(tr0("shortcut.view.toggleHidden"))
+                            .tooltip(command_tooltip(
+                                &self.keymap_cache,
+                                &tr0("shortcut.view.toggleHidden"),
+                                Command::ToggleHidden,
+                            ))
                             .when(hidden_active, |button| button.primary())
                             .when(!hidden_active, |button| button.ghost())
                             .clicked()
@@ -662,7 +687,11 @@ impl FinderApp {
                             .button(tr0("toolbar-infoPanel"))
                             .icon(info_icon)
                             .icon_only()
-                            .tooltip(tr0("toolbar-infoPanel"))
+                            .tooltip(command_tooltip(
+                                &self.keymap_cache,
+                                &tr0("toolbar-infoPanel"),
+                                Command::ToggleInfo,
+                            ))
                             .when(info_active, |button| button.primary())
                             .when(!info_active, |button| button.ghost())
                             .clicked()
@@ -744,6 +773,10 @@ impl FinderApp {
             });
         if popup {
             self.window.popup_open = true;
+        }
+        if open_permissions {
+            self.settings.page = SettingsPage::General;
+            self.open_settings(ui);
         }
         if top_bar_response.double_clicked() {
             ui.set_window_maximized(!ui.window_maximized());
@@ -2120,6 +2153,7 @@ impl FinderApp {
             SelectionSummary::Total { count } => tr("ui.102", &[count.to_string()]),
             SelectionSummary::Selected { count, bytes } => {
                 let mut text = tr("ui.103", &[count.to_string()]);
+                let bytes = bytes.or_else(|| pane.selection_bytes.map(|bytes| bytes as f64));
                 if let Some(bytes) = bytes {
                     text.push_str(" · ");
                     text.push_str(&crate::logic::format::format_size(bytes));
@@ -2180,30 +2214,36 @@ impl FinderApp {
         };
         ui.row()
             .w_fill()
-            .h(28)
+            .h(24)
             .px(14)
             .gap(10)
             .items_center()
             .bg(bar_bg)
             .border(1, theme.border)
             .children(|ui| {
-                ui.text(text).text_sm().muted();
+                ui.text(text).text_size(theme.font_size_sm).muted();
                 if let Some((message, is_error)) = detail {
                     if is_error {
-                        ui.text(message).text_sm().text_color(theme.danger);
+                        ui.text(message)
+                            .text_size(theme.font_size_sm)
+                            .text_color(theme.danger);
                     } else {
-                        ui.text(message).text_sm().muted();
+                        ui.text(message).text_size(theme.font_size_sm).muted();
                     }
                 }
                 if let Some(warning) = storage_warning {
-                    ui.text(warning).text_sm().text_color(theme.warning);
+                    ui.text(warning)
+                        .text_size(theme.font_size_sm)
+                        .text_color(theme.warning);
                 }
                 ui.spacer();
                 if let Some((label, tooltip, remote)) = location {
                     if remote {
-                        ui.text("●").text_sm().text_color(theme.accent);
+                        ui.text("●")
+                            .text_size(theme.font_size_sm)
+                            .text_color(theme.accent);
                     }
-                    let location_text = ui.text(label).text_sm().muted();
+                    let location_text = ui.text(label).text_size(theme.font_size_sm).muted();
                     if let Some(tooltip) = tooltip {
                         location_text.tooltip(tooltip);
                     }

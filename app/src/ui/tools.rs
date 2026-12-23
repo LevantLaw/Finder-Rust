@@ -31,7 +31,7 @@ impl FinderApp {
             .get_setting("ai_analysis_enabled".into())
             .ok()
             .flatten()
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            .is_none_or(|value| !value.eq_ignore_ascii_case("false"));
     }
 
     pub(super) fn first_selected_image(&self) -> Option<String> {

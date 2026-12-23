@@ -78,6 +78,7 @@ fn localsend_receive_and_send_round_trip() {
     std::fs::write(send_dir.join("folder/hello.txt"), b"hello localsend").unwrap();
     std::fs::write(send_dir.join("folder/nested/inner.txt"), b"inner").unwrap();
     let receiver = Arc::new(manager());
+    receiver.localsend_set_enabled(true).unwrap();
     receiver
         .localsend_set_receive_directory(receive.to_str().unwrap())
         .unwrap();

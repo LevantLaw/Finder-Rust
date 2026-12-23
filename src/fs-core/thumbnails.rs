@@ -16,6 +16,7 @@ pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_DISK_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_DISK_TARGET_RATIO: f64 = 0.8;
 pub const MAX_ENCODED_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_VIDEO_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_OUTPUT_EDGE: u32 = 2048;
 pub const MAX_WORKING_BYTES: u64 = 128 * 1024 * 1024;
 pub const DECODE_CONCURRENCY: usize = 2;
@@ -407,10 +408,10 @@ impl ThumbnailService {
         staging: &Path,
     ) -> Result<bool, AppError> {
         let meta = fs::metadata(path)?;
-        if !meta.is_file() || meta.len() > self.max_encoded_bytes {
+        let ext = extension_of(path);
+        if !meta.is_file() || meta.len() > encoded_limit(self.max_encoded_bytes, &ext) {
             return Ok(false);
         }
-        let ext = extension_of(path);
         if is_raster_image_ext(&ext) {
             let encoded_len = meta.len();
             if let Some((width, height)) = image_dimensions(path) {
@@ -847,6 +848,48 @@ fn is_quicklook_ext(ext: &str) -> bool {
     QUICKLOOK_EXTS.contains(&ext)
 }
 
+fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4"
+            | "mov"
+            | "m4v"
+            | "avi"
+            | "mkv"
+            | "webm"
+            | "wmv"
+            | "flv"
+            | "3gp"
+            | "3g2"
+            | "mpeg"
+            | "mpg"
+            | "mpe"
+            | "mts"
+            | "m2ts"
+            | "m2t"
+            | "mxf"
+            | "mpv"
+            | "ogv"
+            | "dv"
+            | "asf"
+            | "rm"
+            | "rmvb"
+            | "vob"
+            | "ts"
+            | "m1v"
+            | "m2v"
+    )
+}
+
+/// 视频交给系统 QuickLook 抽帧，不占用应用内存，单独放宽大小上限；其他文件仍按图片上限。
+fn encoded_limit(image_limit: u64, ext: &str) -> u64 {
+    if is_video_ext(ext) {
+        image_limit.max(MAX_VIDEO_BYTES)
+    } else {
+        image_limit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,6 +1025,14 @@ mod tests {
             .thumbnail_path(&unsupported.to_string_lossy(), 128)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn video_encoded_limit_is_larger_than_image_limit() {
+        assert_eq!(encoded_limit(MAX_ENCODED_BYTES, "mp4"), MAX_VIDEO_BYTES);
+        assert_eq!(encoded_limit(MAX_ENCODED_BYTES, "mov"), MAX_VIDEO_BYTES);
+        assert_eq!(encoded_limit(MAX_ENCODED_BYTES, "png"), MAX_ENCODED_BYTES);
+        assert_eq!(encoded_limit(MAX_ENCODED_BYTES, "pdf"), MAX_ENCODED_BYTES);
     }
 
     #[test]

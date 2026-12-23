@@ -210,7 +210,7 @@ impl DeliveryManager {
             .ok()
             .flatten()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("Finder-Rust · {}", hostname()))
+            .unwrap_or_else(hostname)
     }
 
     fn receive_directory(&self) -> PathBuf {
@@ -300,7 +300,7 @@ impl DeliveryManager {
                 .ok()
                 .flatten()
                 .map(|v| v != "false")
-                .unwrap_or(true),
+                .unwrap_or(false),
             running: running.is_some(),
             listening_port: running.map(|(p, _)| p).unwrap_or(0),
             alias: self.alias(),
@@ -389,7 +389,7 @@ impl DeliveryService for DeliveryManager {
     fn localsend_set_alias(&self, alias: &str) -> Result<LocalSendStatus, AppError> {
         let trimmed = alias.trim();
         let value = if trimmed.is_empty() {
-            format!("Finder-Rust · {}", hostname())
+            hostname()
         } else {
             trimmed.to_string()
         };

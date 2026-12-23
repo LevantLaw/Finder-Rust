@@ -168,6 +168,7 @@ impl FinderApp {
 
 impl FinderApp {
     pub(super) fn render_pane(&mut self, ui: &mut Ui<'_>, pool: usize) {
+        self.sync_pane_selection_size(pool);
         if self.window.panes[pool].path == HOME_PATH {
             self.render_home_pane(ui, pool);
             return;
@@ -197,6 +198,7 @@ impl FinderApp {
         };
         let clipboard_has = !self.clipboard.is_empty();
         let selected_snapshot = self.selected_in_order(pool);
+        let keymap = self.keymap_cache.clone();
         let tags_cache = self.tags_cache.clone();
         let path_tags = self.path_tags.clone();
         let ratings = self.ratings.clone();
@@ -275,6 +277,7 @@ impl FinderApp {
                         ToolbarPath {
                             home_dir: &home_dir,
                             tag_name: tag_name.as_deref(),
+                            keymap: &keymap,
                         },
                         active,
                         compact,
@@ -392,10 +395,7 @@ impl FinderApp {
                                                     tr0("ui.325")
                                                 };
                                                 let tip = |label: &str, keys: &str| {
-                                                    format!(
-                                                        "{label} ({})",
-                                                        Shortcut::parse(keys).unwrap()
-                                                    )
+                                                    binding_tooltip(label, keys)
                                                 };
                                                 ui.row()
                                                     .w_fill()
@@ -1201,6 +1201,7 @@ impl cpui::Widget for LayoutChoice {
 pub(super) struct ToolbarPath<'a> {
     pub(super) home_dir: &'a str,
     pub(super) tag_name: Option<&'a str>,
+    pub(super) keymap: &'a cpui::Keymap,
 }
 
 pub(super) fn pane_toolbar(
@@ -1212,7 +1213,15 @@ pub(super) fn pane_toolbar(
     active: bool,
     compact: bool,
 ) {
-    let ToolbarPath { home_dir, tag_name } = path_context;
+    let ToolbarPath {
+        home_dir,
+        tag_name,
+        keymap,
+    } = path_context;
+    let back_tip = command_tooltip(keymap, &tr0("toolbar.back"), Command::Back);
+    let forward_tip = command_tooltip(keymap, &tr0("toolbar.forward"), Command::Forward);
+    let up_tip = command_tooltip(keymap, &tr0("toolbar.up"), Command::Up);
+    let search_tip = command_tooltip(keymap, &tr0("search.title"), Command::Search);
     let theme = ui.theme();
     // 工具条与底部状态栏同底色：普通状态用灰色，多窗格活动窗格用强调色淡底高亮，
     // 非活动窗格图标文字弱化；单窗格没有活动/非活动之分，保持灰色（compact 即多窗格）。
@@ -1230,6 +1239,7 @@ pub(super) fn pane_toolbar(
     }
     let can_back = can_go_back(&pane.history);
     let can_forward = can_go_forward(&pane.history);
+    let can_up = pane.path != TRASH_PATH && pane.path != "/";
 
     ui.with_theme(toolbar_theme, |ui| {
         // 工具条作为一个整体块：与内容区、底部状态栏平级，共用底色和轮廓边框。
@@ -1254,7 +1264,7 @@ pub(super) fn pane_toolbar(
                             .ghost()
                             .tiny()
                             .icon_only()
-                            .tooltip(tr0("toolbar.back"))
+                            .tooltip(back_tip.clone())
                             .disabled(!can_back)
                             .clicked()
                         {
@@ -1267,11 +1277,24 @@ pub(super) fn pane_toolbar(
                             .ghost()
                             .tiny()
                             .icon_only()
-                            .tooltip(tr0("toolbar.forward"))
+                            .tooltip(forward_tip.clone())
                             .disabled(!can_forward)
                             .clicked()
                         {
                             actions.push(PaneAction::Forward);
+                        }
+                        let up_icon = glyph_for(ui, "up", icon_size);
+                        if ui
+                            .button(tr0("toolbar.up"))
+                            .icon(up_icon)
+                            .ghost()
+                            .tiny()
+                            .icon_only()
+                            .tooltip(up_tip.clone())
+                            .disabled(!can_up)
+                            .clicked()
+                        {
+                            actions.push(PaneAction::Up);
                         }
 
                         let search_icon = glyph_for(ui, "search", icon_size);
@@ -1322,7 +1345,7 @@ pub(super) fn pane_toolbar(
                                         .ghost()
                                         .tiny()
                                         .icon_only()
-                                        .tooltip(tr0("search.title"))
+                                        .tooltip(search_tip.clone())
                                         .clicked();
                                 });
                             if search_clicked {
@@ -1396,7 +1419,7 @@ pub(super) fn pane_toolbar(
                                         .ghost()
                                         .tiny()
                                         .icon_only()
-                                        .tooltip(tr0("search.title"))
+                                        .tooltip(search_tip.clone())
                                         .clicked();
                                 });
                             if search_clicked {

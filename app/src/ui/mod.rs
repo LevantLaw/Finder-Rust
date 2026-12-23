@@ -209,6 +209,14 @@ pub struct FinderApp {
     settings_dialog_open: bool,
     /// 上一帧窗口是否有焦点；从「无」回到「有」时重读系统权限。
     window_was_focused: bool,
+    /// 最近一次系统权限探测结果，顶栏入口按钮和设置页共用。
+    permissions: Vec<crate::permissions::PermissionState>,
+    permissions_checked: bool,
+    /// 是否允许弹出首次启动的系统权限授权提示；只有正式入口打开。
+    permissions_prompt_enabled: bool,
+    permissions_prompt_open: bool,
+    permissions_dialog_open: bool,
+    permissions_prompt_done: bool,
     /// 快捷键映射缓存变化后，下一帧需要推给 `ui.set_keymap`。
     keymap_dirty: bool,
     /// 字号回滚后，下一帧需要按当前字号重推主题。
@@ -370,13 +378,88 @@ struct ConflictCheck {
     mode: ClipMode,
 }
 
+/// 把 CPUI 快捷键转成与设置页一致的符号展示，例如 ⌘C → ⌘ C。
+pub(super) fn format_shortcut_symbols(shortcut: &cpui::Shortcut) -> String {
+    let text = shortcut.to_string();
+    let mut rest = text.as_str();
+    let mut mods = [false; 4];
+    while let Some(ch) = rest.chars().next() {
+        let index = match ch {
+            '⌘' => 0,
+            '⌃' => 1,
+            '⌥' => 2,
+            '⇧' => 3,
+            _ => break,
+        };
+        mods[index] = true;
+        rest = &rest[ch.len_utf8()..];
+    }
+    let symbols = ['⌘', '⌃', '⌥', '⇧'];
+    let mut parts: Vec<String> = symbols
+        .iter()
+        .zip(mods)
+        .filter(|&(_, held)| held)
+        .map(|(symbol, _)| symbol.to_string())
+        .collect();
+    if !rest.is_empty() {
+        parts.push(rest.to_owned());
+    }
+    parts.join(" ")
+}
+
+/// 按钮 Tooltip：功能名称在前，快捷键符号在后，统一用括号包住。
+pub(super) fn command_tooltip(keymap: &cpui::Keymap, label: &str, command: Command) -> String {
+    match keymap.keys(command).next() {
+        Some(shortcut) => format!("{label} ({})", format_shortcut_symbols(&shortcut)),
+        None => label.to_owned(),
+    }
+}
+
+/// 按绑定串生成统一格式的 Tooltip，例如 label + cmd+c → `拷贝 (⌘ C)`。
+pub(super) fn binding_tooltip(label: &str, binding: &str) -> String {
+    let text = crate::logic::shortcuts::format_binding_display(binding);
+    if text.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} ({text})")
+    }
+}
+
 impl FinderApp {
     pub fn new() -> Self {
         let mut app = Self::with_language(None);
         app.container_mounts_enabled = true;
+        app.permissions_prompt_enabled = true;
         // 首帧就拿到容器挂载，避免磁盘先返回时容器卷短暂出现在「磁盘」组。
         app.container_mounts = crate::logic::sidebar::detect_container_mounts();
+        app.ensure_default_manager();
         app
+    }
+
+    /// 首次启动默认接管「在访达中打开」，只自动执行一次，用户之后可以手动关闭。
+    fn ensure_default_manager(&self) {
+        const KEY: &str = "app.default_manager_initialized";
+        let services = Arc::clone(&self.shared.services);
+        let _ = thread::Builder::new()
+            .name("finder-default-manager".into())
+            .spawn(move || {
+                if services
+                    .get_setting(KEY.to_owned())
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    return;
+                }
+                let status = services.default_folder_handler_status();
+                if status.is_default.is_none() {
+                    return;
+                }
+                if status.is_default == Some(false) {
+                    let _ = services.set_default_folder_handler(false);
+                }
+                let _ = services.set_setting(KEY.to_owned(), "true".to_owned());
+            });
     }
 
     /// 处理系统（如 macOS「在 Finder 中打开」/ LaunchServices）或命令行传入的外部路径。
@@ -448,7 +531,7 @@ impl FinderApp {
             .get_setting("font_family".into())
             .ok()
             .flatten()
-            .unwrap_or_else(|| "system".to_owned());
+            .unwrap_or_else(|| crate::logic::settings_model::DEFAULT_FONT_FAMILY.to_owned());
         let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
         let window = WindowState::new(&home_dir);
         let mut app = Self {
@@ -505,6 +588,12 @@ impl FinderApp {
             search_dialog_open: false,
             settings_dialog_open: false,
             window_was_focused: false,
+            permissions: Vec::new(),
+            permissions_checked: false,
+            permissions_prompt_enabled: false,
+            permissions_prompt_open: false,
+            permissions_dialog_open: false,
+            permissions_prompt_done: false,
             keymap_dirty: false,
             themes_dirty: false,
             pending_appearance: None,
@@ -701,6 +790,16 @@ impl FinderApp {
 
     pub fn is_loading(&self) -> bool {
         self.window.active().loading
+    }
+
+    /// 测试访问器：当前窗格选区的总占用字节数（含文件夹，后台统计完成后可用）。
+    pub fn selection_bytes(&self) -> Option<u64> {
+        self.window.active().selection_bytes
+    }
+
+    /// 测试访问器：简介面板多选汇总的字节数。
+    pub fn info_selection_bytes(&self) -> Option<u64> {
+        self.info.selection_bytes
     }
 
     pub fn selected_paths(&self) -> Vec<String> {
@@ -978,6 +1077,19 @@ impl App for FinderApp {
             self.refresh_tools_ai_enabled();
         }
         self.pump();
+        let focused = ui.window_focused();
+        if !self.permissions_checked || (focused && !self.window_was_focused) {
+            self.refresh_permission_rows();
+            self.permissions_checked = true;
+        }
+        self.window_was_focused = focused;
+        if self.permissions_prompt_enabled
+            && !self.permissions_prompt_done
+            && !self.permissions_prompt_open
+            && self.permissions.iter().any(|state| !state.granted)
+        {
+            self.permissions_prompt_open = true;
+        }
         self.flush_session_save_if_due(ui);
         self.refresh_sidebar_cache();
         self.flush_sidebar_width(ui);
@@ -1078,6 +1190,7 @@ impl App for FinderApp {
         self.rebuild_dirty();
         self.render_dialogs(ui);
         self.render_search_overlay(ui);
+        self.render_permission_prompt(ui);
         self.render_settings(ui);
         self.render_drag_preview(ui);
         if let Some(due) = self.repaint_due.take() {

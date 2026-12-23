@@ -142,7 +142,7 @@ impl Default for GeneralData {
     fn default() -> Self {
         Self {
             language: "system".into(),
-            hide_status_bar_icon: false,
+            hide_status_bar_icon: true,
             photo_location: false,
             manager_is_default: false,
             manager_message: String::new(),
@@ -246,7 +246,7 @@ pub struct FilesData {
 impl Default for FilesData {
     fn default() -> Self {
         Self {
-            concurrency: 2,
+            concurrency: 4,
             select_after_paste: true,
             confirm_before_trash: true,
             double_click_empty_area_go_up: false,
@@ -309,7 +309,7 @@ impl Default for IntegrationsData {
     fn default() -> Self {
         Self {
             file_delivery_enabled: false,
-            ai_analysis_enabled: false,
+            ai_analysis_enabled: true,
             ai_stats: String::new(),
             localsend: contracts::LocalSendStatus {
                 enabled: false,
@@ -414,7 +414,7 @@ impl SettingsPageData {
         match page {
             SettingsPage::General => SettingsPageData::General(GeneralData {
                 language: read("app_language").unwrap_or_else(|| "system".into()),
-                hide_status_bar_icon: bool_of(read("app.hide_status_bar_icon").as_deref(), false),
+                hide_status_bar_icon: bool_of(read("app.hide_status_bar_icon").as_deref(), true),
                 notify_duration: read("toast_duration")
                     .filter(|v| matches!(v.as_str(), "follow" | "3" | "4" | "6" | "8"))
                     .unwrap_or_else(|| "follow".into()),
@@ -450,7 +450,7 @@ impl SettingsPageData {
                 let family = if FONT_FAMILY_OPTIONS.iter().any(|o| o.value == family) {
                     family
                 } else {
-                    "system".into()
+                    crate::logic::settings_model::DEFAULT_FONT_FAMILY.into()
                 };
                 let scheme = crate::logic::settings_model::ColorScheme::parse(
                     &read("theme_settings_v1").unwrap_or_default(),
@@ -477,7 +477,8 @@ impl SettingsPageData {
             SettingsPage::Display => {
                 let mut thumbnails = ThumbnailSettings::default();
                 for key in crate::logic::thumbnail::THUMBNAIL_SETTING_KEYS {
-                    thumbnails.set(key, bool_of(read(key.as_str()).as_deref(), true));
+                    let fallback = thumbnails.get(key);
+                    thumbnails.set(key, bool_of(read(key.as_str()).as_deref(), fallback));
                 }
                 let _ = ThumbnailSettingKey::Master;
                 SettingsPageData::Display(DisplayData {
@@ -525,8 +526,8 @@ impl SettingsPageData {
             SettingsPage::Files => {
                 let concurrency = read("FileTaskConcurrency")
                     .and_then(|v| v.trim().parse::<i64>().ok())
-                    .map(|n| n.clamp(1, 4))
-                    .unwrap_or(2);
+                    .map(|n| n.clamp(1, 8))
+                    .unwrap_or(4);
                 SettingsPageData::Files(FilesData {
                     concurrency,
                     select_after_paste: bool_of(read("select_after_paste").as_deref(), true),
@@ -548,7 +549,7 @@ impl SettingsPageData {
             SettingsPage::OpenWith => SettingsPageData::OpenWith(OpenWithData::default()),
             SettingsPage::Integrations => SettingsPageData::Integrations(IntegrationsData {
                 file_delivery_enabled: bool_of(read("file_delivery_enabled").as_deref(), false),
-                ai_analysis_enabled: bool_of(read("ai_analysis_enabled").as_deref(), false),
+                ai_analysis_enabled: bool_of(read("ai_analysis_enabled").as_deref(), true),
                 ..IntegrationsData::default()
             }),
             SettingsPage::Shortcuts => SettingsPageData::Shortcuts(ShortcutsData {
@@ -629,7 +630,7 @@ impl SettingsPageData {
             }
             SettingsPageData::Files(d) => match key {
                 "FileTaskConcurrency" => {
-                    d.concurrency = value.parse().unwrap_or(d.concurrency).clamp(1, 4)
+                    d.concurrency = value.parse().unwrap_or(d.concurrency).clamp(1, 8)
                 }
                 "select_after_paste" => d.select_after_paste = b,
                 "confirm_before_trash" => d.confirm_before_trash = b,

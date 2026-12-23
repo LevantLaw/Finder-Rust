@@ -393,12 +393,6 @@ impl FinderApp {
             ui.open_dialog(crate::settings_ui::SETTINGS_DIALOG_KEY);
             self.settings_dialog_open = true;
         }
-        // 用户跳去系统设置授权后回到本窗口：重读一次系统权限，开关跟着更新。
-        let focused = ui.window_focused();
-        if focused && !self.window_was_focused {
-            self.refresh_permission_rows();
-        }
-        self.window_was_focused = focused;
         let mut settings = std::mem::take(&mut self.settings);
         let mut focus_pending = self.settings_focus_pending.take();
         let mut migration = std::mem::take(&mut self.migration);
@@ -419,10 +413,74 @@ impl FinderApp {
 
     /// 重新探测系统权限，结果直接写回通用页数据（不重建整页，避免闪一下）。
     pub(super) fn refresh_permission_rows(&mut self) {
-        let Some(SettingsPageData::General(d)) = self.settings.data.as_mut() else {
+        self.permissions = crate::permissions::probe_all();
+        if let Some(SettingsPageData::General(d)) = self.settings.data.as_mut() {
+            d.permissions = self.permissions.clone();
+        }
+    }
+
+    /// 首次启动时列出未授权项，用户可直接打开系统设置或稍后处理。
+    pub(super) fn render_permission_prompt(&mut self, ui: &mut Ui<'_>) {
+        if !self.permissions_prompt_open {
             return;
-        };
-        d.permissions = crate::permissions::probe_all();
+        }
+        const KEY: &str = "finder-permissions-prompt";
+        self.modal_open = true;
+        self.window.popup_open = true;
+        if !self.permissions_dialog_open {
+            ui.open_dialog(KEY);
+            self.permissions_dialog_open = true;
+        }
+        let missing: Vec<String> = self
+            .permissions
+            .iter()
+            .filter(|state| !state.granted)
+            .map(|state| tr0(state.kind.label_key()))
+            .collect();
+        let mut open_settings = false;
+        let mut later = false;
+        ui.dialog(KEY)
+            .title(tr0("permissions.prompt_title"))
+            .children(|ui| {
+                ui.text(tr0("permissions.prompt_description"))
+                    .text_sm()
+                    .muted();
+                for label in &missing {
+                    ui.text(label);
+                }
+                ui.text(tr0("permissions.restart_hint")).text_sm().muted();
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui
+                        .button(tr0("permissions.prompt_later"))
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        later = true;
+                    }
+                    if ui
+                        .button(tr0("permissions.prompt_open"))
+                        .small()
+                        .primary()
+                        .clicked()
+                    {
+                        open_settings = true;
+                    }
+                });
+            });
+        if ui.dialog_dismissed(KEY) {
+            later = true;
+        }
+        if later || open_settings {
+            ui.close_dialog(KEY);
+            self.permissions_dialog_open = false;
+            self.permissions_prompt_open = false;
+            self.permissions_prompt_done = true;
+        }
+        if open_settings {
+            self.settings.page = SettingsPage::General;
+            self.open_settings(ui);
+        }
     }
 
     /// 拉取最新版本信息；`settings.update.phase` 同步切到「检查中 / 已有新版本 / 已是最新 / 失败」。
@@ -950,7 +1008,9 @@ impl FinderApp {
                 self.write_setting(crate::logic::sidebar::SIDEBAR_GROUPS_KEY, &serialized);
             }
             A::ConcurrencyChanged(value) => {
-                self.write_setting("FileTaskConcurrency", &value.clamp(1, 4).to_string());
+                let workers = value.clamp(1, 8);
+                self.shared.services.set_ops_concurrency(workers as usize);
+                self.write_setting("FileTaskConcurrency", &workers.to_string());
             }
             A::OpenWithAppTopLevel { id, on } => {
                 self.reload_after(SettingsPage::Files, move |services| {

@@ -564,6 +564,13 @@ impl FinderApp {
                         }
                     }
                 }
+                AppEvent::SelectionSizeLoaded { pane, key, bytes } => {
+                    if let Some(pane) = self.window.panes.get_mut(pane) {
+                        if pane.selection_size_key.as_deref() == Some(key.as_str()) {
+                            pane.selection_bytes = Some(bytes);
+                        }
+                    }
+                }
                 AppEvent::FolderStatsLoaded {
                     op_id,
                     path,

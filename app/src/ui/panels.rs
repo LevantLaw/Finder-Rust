@@ -15,6 +15,7 @@ impl FinderApp {
             return;
         }
         let pool = self.window.active_pool;
+        self.sync_pane_selection_size(pool);
         let pane = &self.window.panes[pool];
         let selected: Vec<&ViewEntry> = pane
             .entries
@@ -51,7 +52,7 @@ impl FinderApp {
                 let count = selected.len();
                 let bytes = if count > 1 {
                     if selected.iter().any(|entry| entry.is_dir()) {
-                        None
+                        pane.selection_bytes
                     } else {
                         Some(
                             selected
@@ -113,6 +114,71 @@ impl FinderApp {
                 }
             }
         }
+    }
+
+    /// 同步窗格选区大小：纯文件立即求和；含文件夹时在后台逐个统计并回填。
+    pub(super) fn sync_pane_selection_size(&mut self, pool: usize) {
+        let Some(pane) = self.window.panes.get(pool) else {
+            return;
+        };
+        if pane.selected_paths.is_empty() {
+            let pane = &mut self.window.panes[pool];
+            pane.selection_size_key = None;
+            pane.selection_bytes = None;
+            return;
+        }
+        let key = pane
+            .selected_paths
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        if pane.selection_size_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let mut items: Vec<(String, bool, u64)> = Vec::new();
+        let mut total: u64 = 0;
+        let mut has_dir = false;
+        for path in &pane.selected_paths {
+            let Some(entry) = pane.find_entry(path) else {
+                continue;
+            };
+            if entry.is_dir() {
+                has_dir = true;
+                items.push((path.clone(), true, 0));
+            } else {
+                let size = entry.logic.size.max(0.0) as u64;
+                total = total.saturating_add(size);
+                items.push((path.clone(), false, size));
+            }
+        }
+        {
+            let pane = &mut self.window.panes[pool];
+            pane.selection_size_key = Some(key.clone());
+            pane.selection_bytes = if has_dir { None } else { Some(total) };
+        }
+        if !has_dir {
+            return;
+        }
+        let services = Arc::clone(&self.shared.services);
+        let sink = self.window_sink();
+        let _ = thread::Builder::new()
+            .name("finder-selection-size".into())
+            .spawn(move || {
+                let mut bytes = total;
+                for (path, is_dir, _size) in items {
+                    if is_dir {
+                        if let Ok(stats) = services.folder_stats(path) {
+                            bytes = bytes.saturating_add(stats.bytes);
+                        }
+                    }
+                }
+                sink.send(AppEvent::SelectionSizeLoaded {
+                    pane: pool,
+                    key,
+                    bytes,
+                });
+            });
     }
 
     pub(super) fn spawn_preview(&mut self, path: &str) {

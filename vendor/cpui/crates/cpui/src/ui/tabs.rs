@@ -327,7 +327,7 @@ pub(super) fn slide(
 
 /// The raised card that marks the selected item on a muted track.
 pub(super) fn card(t: &Theme) -> Style {
-    Style::default().bg(t.surface).rounded(t.radius_sm).shadow(4, 1, t.shadow)
+    Style::default().bg(t.accent.alpha(0.16)).rounded(t.radius_sm)
 }
 
 /// One tab. Its own fill or line shows only until the list's mark `slides`: in the first frame,

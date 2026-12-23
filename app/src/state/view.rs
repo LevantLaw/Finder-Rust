@@ -303,6 +303,9 @@ pub struct PaneState {
     pub flat_indices: Vec<usize>,
     pub collapsed_groups: HashSet<String>,
     pub selected_paths: BTreeSet<String>,
+    /// 当前选区总占用字节数（含文件夹，后台统计完成后填入）；`selection_size_key` 标识对应的选区。
+    pub selection_size_key: Option<String>,
+    pub selection_bytes: Option<u64>,
     pub anchor_index: Option<usize>,
     pub focus_index: Option<usize>,
     pub anchor_path: Option<String>,
@@ -372,6 +375,8 @@ impl PaneState {
             flat_indices: Vec::new(),
             collapsed_groups: HashSet::new(),
             selected_paths: BTreeSet::new(),
+            selection_size_key: None,
+            selection_bytes: None,
             anchor_index: None,
             focus_index: None,
             anchor_path: None,
