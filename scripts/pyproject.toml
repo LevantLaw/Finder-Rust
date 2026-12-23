@@ -1,6 +1,6 @@
 [project]
 name = "finder-rust-tools"
-version = "2.4.0"
+version = "2.4.1"
 description = "Finder-Rust 构建、打包与检查脚本共享包"
 requires-python = ">=3.9"
 

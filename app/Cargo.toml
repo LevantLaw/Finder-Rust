@@ -41,6 +41,6 @@ external-binaries = [
 
 [package.metadata.packager.macos]
 minimum-system-version = "13.0"
-signing-identity = "-"
+signing-identity = "FinderRust Local Signing"
 entitlements = "Entitlements.plist"
 info-plist-path = "Info.plist"
