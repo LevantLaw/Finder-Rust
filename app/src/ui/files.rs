@@ -502,7 +502,8 @@ impl FinderApp {
                 } else {
                     ClipMode::Copy
                 };
-                self.clipboard.set(paths, mode, pool);
+                self.clipboard.set(paths.clone(), mode, pool);
+                self.write_system_clipboard(paths);
             }
             FileAction::Paste => self.start_paste(pool),
             FileAction::NewFolder => self.open_new_folder(pool),
@@ -1142,6 +1143,16 @@ impl FinderApp {
                 );
             }
         }
+    }
+
+    /// 把文件写入系统剪贴板，供访达和其他应用粘贴；失败不打断界面。
+    fn write_system_clipboard(&self, paths: Vec<String>) {
+        let services = Arc::clone(&self.shared.services);
+        let _ = thread::Builder::new()
+            .name("finder-system-clipboard".into())
+            .spawn(move || {
+                let _ = services.copy_files(paths);
+            });
     }
 
     /// 右键菜单外壳动作的统一后台入口：失败时经 `OpFinished` 弹出错误提示。

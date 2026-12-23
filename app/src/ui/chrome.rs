@@ -275,8 +275,11 @@ impl FinderApp {
         {
             return;
         }
-        // ESC 清空当前窗格的选择（不关闭其他东西——对话框/设置打开时上面的闸门已挡住）。
+        // ESC 取消剪切状态并清空当前窗格的选择（不关闭其他东西——对话框/设置打开时上面的闸门已挡住）。
         if take_plain_key(ui, Key::Escape) {
+            if self.clipboard.mode == ClipMode::Cut {
+                self.clipboard.clear();
+            }
             let pool = self.window.active_pool;
             let pane = &mut self.window.panes[pool];
             if !pane.selected_paths.is_empty() {

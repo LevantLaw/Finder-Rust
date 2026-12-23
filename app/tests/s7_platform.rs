@@ -184,7 +184,7 @@ fn bridge_helpers_env_enables_quicklook_and_keeps_executable_bits() {
         status.quicklook,
         "quicklook should be available with the helper env"
     );
-    assert!(status.file_promise);
+    assert!(status.file_copy);
 
     let app = FinderApp::with_language(Some("en"));
     let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
@@ -287,7 +287,7 @@ fn bridge_status_false_disables_quicklook_and_airdrop_entries() {
 
     harness.app.debug_set_bridge_status(BridgeStatus {
         quicklook: false,
-        file_promise: true,
+        file_copy: true,
     });
     // 预览面板的 QuickLook 按钮禁用。
     harness.click(Role::Label, "a.txt");
@@ -308,7 +308,7 @@ fn bridge_status_false_disables_quicklook_and_airdrop_entries() {
     // 桥接可用后按钮恢复可点。
     harness.app.debug_set_bridge_status(BridgeStatus {
         quicklook: true,
-        file_promise: true,
+        file_copy: true,
     });
     harness.frame();
     let button = harness
@@ -322,7 +322,7 @@ fn bridge_status_false_disables_quicklook_and_airdrop_entries() {
     // 右键菜单：QuickLook 与隔空投送项都禁用。
     harness.app.debug_set_bridge_status(BridgeStatus {
         quicklook: false,
-        file_promise: true,
+        file_copy: true,
     });
     harness.secondary_click(Role::Label, "b.txt");
     wait_for(&mut harness, "context menu", |harness| {

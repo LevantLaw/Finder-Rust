@@ -8,7 +8,7 @@ use cpui_test::{Harness, Role, Setup};
 use finder_desktop::i18n::tr0;
 use finder_desktop::logic::path::{tag_path, HOME_PATH, TRASH_PATH};
 use finder_desktop::logic::sidebar::{DEFAULT_WIDTH, SIDEBAR_GROUPS_KEY, SIDEBAR_PREFS_KEY};
-use finder_desktop::state::{FileAction, PaneAction};
+use finder_desktop::state::{ClipMode, FileAction, PaneAction};
 use finder_desktop::ui::FinderApp;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -145,6 +145,75 @@ fn context_menu_copy_and_items() {
         harness.app.copied_paths()
             == vec![fixture.root.join("a.txt").to_string_lossy().into_owned()]
     });
+}
+
+#[test]
+fn escape_cancels_cut_state() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-escape-cut");
+
+    harness.click(Role::Label, "a.txt");
+    harness.frame();
+    harness.app.apply_file_action(0, FileAction::Cut);
+    assert_eq!(harness.app.clipboard_mode(), ClipMode::Cut);
+    assert_eq!(
+        harness.app.copied_paths(),
+        vec![fixture.root.join("a.txt").to_string_lossy().into_owned()]
+    );
+
+    harness.key(Key::Escape);
+    wait_for(&mut harness, "cut cancelled by escape", |harness| {
+        harness.app.clipboard_mode() == ClipMode::Copy && harness.app.copied_paths().is_empty()
+    });
+}
+
+#[test]
+fn copy_writes_selected_files_to_system_clipboard_bridge() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = Fixture::new("s5-system-clipboard");
+    std::fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    let capture = fixture.db_root.join("bridge-args.txt");
+    let helper = fixture.db_root.join("ShellBridge");
+    std::fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexit 0\n",
+            capture.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("FINDER_RUST_BRIDGE_HELPER", &helper);
+
+    let app = FinderApp::with_language(Some("en"));
+    let mut harness = Harness::with(Setup::new().size(1200.0, 800.0), app);
+    harness
+        .ctx
+        .set_keymap(finder_desktop::shortcuts::build_keymap());
+    wait_for(&mut harness, "home listing", |harness| {
+        harness.find(Role::Label, "a.txt").is_some()
+    });
+
+    harness.click(Role::Label, "a.txt");
+    harness.frame();
+    let output = harness.shortcut(Shortcut::parse("cmd-c").unwrap());
+    assert_eq!(
+        output.clipboard, None,
+        "cmd-c wrote text to the clipboard instead of files"
+    );
+    let expected = format!("copy\n{}\n", fixture.root.join("a.txt").to_string_lossy());
+    for _ in 0..350 {
+        if std::fs::read_to_string(&capture).ok().as_deref() == Some(expected.as_str()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "bridge did not receive copy args: {:?}",
+        std::fs::read_to_string(&capture)
+    );
 }
 
 #[test]

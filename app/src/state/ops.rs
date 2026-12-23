@@ -163,7 +163,7 @@ pub enum ClipMode {
     Cut,
 }
 
-/// 文件剪贴板：应用内的复制/剪切路径列表，不写系统剪贴板。
+/// 文件剪贴板：应用内的复制/剪切路径列表；系统剪贴板由界面层另行写入。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileClipboard {
     pub paths: Vec<String>,

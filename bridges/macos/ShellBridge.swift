@@ -1,32 +1,30 @@
 // 系统能力命令行桥接：供 Rust 侧通过子进程调用。
 // 用法：ShellBridge quicklook <path>
 //       ShellBridge airdrop <path>...
-//       ShellBridge promise <path>...
+//       ShellBridge copy <path>...
 // 输出：stdout 一行 JSON；失败时非零退出。
 import AppKit
 import Foundation
 import QuickLookUI
-import UniformTypeIdentifiers
 
 @main
 final class ShellBridge: NSObject, NSApplicationDelegate, QLPreviewPanelDataSource,
-    QLPreviewPanelDelegate, NSSharingServiceDelegate, NSFilePromiseProviderDelegate {
+    QLPreviewPanelDelegate, NSSharingServiceDelegate {
     private var operation = ""
     private var urls: [URL] = []
     private var sharingService: NSSharingService?
-    private var providers: [NSFilePromiseProvider] = []
 
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fail("usage: ShellBridge quicklook|airdrop|promise ...", code: 2)
+            fail("usage: ShellBridge quicklook|airdrop|copy ...", code: 2)
         }
         let app = NSApplication.shared
         let bridge = ShellBridge()
         bridge.operation = args[1]
         let paths = Array(args.dropFirst(2))
         switch bridge.operation {
-        case "quicklook", "airdrop", "promise":
+        case "quicklook", "airdrop", "copy":
             guard !paths.isEmpty, paths.allSatisfy({ $0.hasPrefix("/") }) else {
                 fail("需要绝对路径", code: 2)
             }
@@ -34,8 +32,8 @@ final class ShellBridge: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         default:
             fail("unknown operation: \(bridge.operation)", code: 2)
         }
-        if bridge.operation == "promise" {
-            bridge.writePromises()
+        if bridge.operation == "copy" {
+            bridge.writeFileURLs()
         }
         app.delegate = bridge
         app.setActivationPolicy(bridge.operation == "quicklook" ? .regular : .accessory)
@@ -78,7 +76,7 @@ final class ShellBridge: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             sharingService = service
             service.delegate = self
             service.perform(withItems: urls)
-        case "promise":
+        case "copy":
             ShellBridge.emit(["result": "copied"], code: 0)
         default:
             ShellBridge.fail("unknown operation: \(operation)", code: 2)
@@ -121,37 +119,11 @@ final class ShellBridge: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         ShellBridge.emit(["result": "failed", "message": error.localizedDescription], code: 1)
     }
 
-    // MARK: - NSFilePromiseProvider
+    // MARK: - NSPasteboard
 
-    private func writePromises() {
-        providers = urls.map { url in
-            let type = UTType(filenameExtension: url.pathExtension) ?? .data
-            let provider = NSFilePromiseProvider(fileType: type.identifier, delegate: self)
-            provider.userInfo = url.path
-            return provider
-        }
+    private func writeFileURLs() {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.writeObjects(providers)
-    }
-
-    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
-        guard let path = filePromiseProvider.userInfo as? String else { return "file" }
-        return URL(fileURLWithPath: path).lastPathComponent
-    }
-
-    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL,
-                             completionHandler: @escaping (Error?) -> Void) {
-        guard let path = filePromiseProvider.userInfo as? String else {
-            completionHandler(NSError(domain: "ShellBridge", code: 1,
-                                      userInfo: [NSLocalizedDescriptionKey: "缺少源文件"]))
-            return
-        }
-        do {
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)
-            completionHandler(nil)
-        } catch {
-            completionHandler(error)
-        }
+        pasteboard.writeObjects(urls.map { $0 as NSURL })
     }
 }

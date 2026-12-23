@@ -96,11 +96,11 @@ impl PlatformBridge for SystemManager {
         self.run_bridge(&["quicklook", path])
     }
 
-    fn copy_file_promises(&self, paths: Vec<String>) -> Result<(), AppError> {
+    fn copy_files(&self, paths: Vec<String>) -> Result<(), AppError> {
         if paths.is_empty() {
             return Err(AppError::new(ErrorCode::InvalidPath, "没有可复制的文件"));
         }
-        let mut args = vec!["promise"];
+        let mut args = vec!["copy"];
         args.extend(paths.iter().map(String::as_str));
         self.run_bridge(&args)
     }
@@ -109,7 +109,7 @@ impl PlatformBridge for SystemManager {
         let available = self.bridge_helper.is_some();
         BridgeStatus {
             quicklook: available,
-            file_promise: available,
+            file_copy: available,
         }
     }
 }

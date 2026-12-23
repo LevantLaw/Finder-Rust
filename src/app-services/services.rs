@@ -596,8 +596,8 @@ impl FinderServices {
         self.folder_stats.stats(std::path::Path::new(&path))
     }
 
-    pub fn copy_file_promises(&self, paths: Vec<String>) -> Result<(), AppError> {
-        self.platform.copy_file_promises(paths)
+    pub fn copy_files(&self, paths: Vec<String>) -> Result<(), AppError> {
+        self.platform.copy_files(paths)
     }
 
     pub fn bridge_status(&self) -> BridgeStatus {

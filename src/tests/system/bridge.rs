@@ -15,7 +15,7 @@ fn script(tag: &str, body: &str) -> PathBuf {
 }
 
 #[test]
-fn quicklook_and_promise_call_bridge_helper() {
+fn quicklook_and_copy_call_bridge_helper() {
     let capture = std::env::temp_dir().join(format!(
         "finder_rust_system_bridge_{}_args.txt",
         std::process::id()
@@ -27,7 +27,7 @@ fn quicklook_and_promise_call_bridge_helper() {
     );
     let manager = SystemManager::with_bridge_helper(helper);
     let status = manager.bridge_status();
-    assert!(status.quicklook && status.file_promise);
+    assert!(status.quicklook && status.file_copy);
 
     manager.quicklook("/tmp/sample.pdf").unwrap();
     let captured = std::fs::read_to_string(&capture).unwrap();
@@ -37,12 +37,12 @@ fn quicklook_and_promise_call_bridge_helper() {
     );
 
     manager
-        .copy_file_promises(vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()])
+        .copy_files(vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()])
         .unwrap();
     let captured = std::fs::read_to_string(&capture).unwrap();
     assert_eq!(
         captured.lines().collect::<Vec<_>>(),
-        vec!["promise", "/tmp/a.txt", "/tmp/b.txt"]
+        vec!["copy", "/tmp/a.txt", "/tmp/b.txt"]
     );
 
     assert_eq!(
@@ -50,7 +50,7 @@ fn quicklook_and_promise_call_bridge_helper() {
         ErrorCode::InvalidPath
     );
     assert_eq!(
-        manager.copy_file_promises(Vec::new()).unwrap_err().code,
+        manager.copy_files(Vec::new()).unwrap_err().code,
         ErrorCode::InvalidPath
     );
 }

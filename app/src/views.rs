@@ -18,6 +18,17 @@ use crate::state::{
     ViewEntry,
 };
 
+/// 剪切中的条目适度变淡，仍保持图标与名称清晰可读。
+const CUT_OPACITY: f32 = 0.6;
+
+fn cut_opacity(cut: bool) -> f32 {
+    if cut {
+        CUT_OPACITY
+    } else {
+        1.0
+    }
+}
+
 pub struct ViewCtx<'a> {
     pub images: &'a mut ImageCache,
     pub pending: &'a mut Vec<(String, ImageKind)>,
@@ -652,6 +663,7 @@ fn render_list(
                                     .gap(6)
                                     .items_center()
                                     .overflow_hidden()
+                                    .opacity(cut_opacity(cut))
                                     .children(|ui| {
                                         let (_, icon_resp) = ui
                                             .row()
@@ -680,11 +692,6 @@ fn render_list(
                                             });
                                         let name_text =
                                             ui.text(&entry.logic.name).text_size(theme.font_size);
-                                        let name_text = if cut {
-                                            name_text.text_color(theme.muted)
-                                        } else {
-                                            name_text
-                                        };
                                         name_text.truncate().w_fill();
                                         icon_resp
                                     });
@@ -908,6 +915,7 @@ fn render_grid(
                                             .size(icon_size, icon_size)
                                             .items_center()
                                             .justify_center()
+                                            .opacity(cut_opacity(cut))
                                             .children_with_response(|ui| {
                                                 if let Some(bitmap) = &bitmap {
                                                     {
@@ -939,7 +947,8 @@ fn render_grid(
                                             .text_size(ctx.icon_label_size * scale)
                                             .aria_label(&entry.logic.name);
                                         let name_text = if cut {
-                                            name_text.text_color(theme.muted)
+                                            name_text
+                                                .text_color(theme.foreground.alpha(CUT_OPACITY))
                                         } else {
                                             name_text
                                         };
@@ -1110,6 +1119,7 @@ fn render_columns(
                                             .size(16.0 * scale, row_h)
                                             .items_center()
                                             .justify_center()
+                                            .opacity(cut_opacity(cut))
                                             .children_with_response(|ui| {
                                                 if let Some(bitmap) = &bitmap {
                                                     {
@@ -1133,7 +1143,8 @@ fn render_columns(
                                         let name_text =
                                             ui.text(&entry.logic.name).text_size(theme.font_size);
                                         let name_text = if cut {
-                                            name_text.text_color(theme.muted)
+                                            name_text
+                                                .text_color(theme.foreground.alpha(CUT_OPACITY))
                                         } else {
                                             name_text
                                         };
@@ -1538,30 +1549,25 @@ fn render_gallery(
                 {
                     actions.push(PaneAction::GalleryStep(-1));
                 }
-                let (_, icon_resp) =
-                    ui.column()
-                        .items_center()
-                        .gap(8)
-                        .children_with_response(|ui| {
-                            if let Some(bitmap) = &bitmap {
-                                {
-                                    let (tw, th) =
-                                        fit_thumbnail(bitmap, 320.0 * scale, 240.0 * scale);
-                                    ui.image(bitmap).size(tw, th)
-                                }
-                                .alt(format_args!("drag {name}"));
-                            } else {
-                                show_icon(ui, &fallback, 96.0 * scale, format_args!("drag {name}"));
+                let (_, icon_resp) = ui
+                    .column()
+                    .items_center()
+                    .gap(8)
+                    .opacity(cut_opacity(cut))
+                    .children_with_response(|ui| {
+                        if let Some(bitmap) = &bitmap {
+                            {
+                                let (tw, th) = fit_thumbnail(bitmap, 320.0 * scale, 240.0 * scale);
+                                ui.image(bitmap).size(tw, th)
                             }
-                            let name_text = ui.text(&name).font_bold();
-                            let name_text = if cut {
-                                name_text.text_color(theme.muted)
-                            } else {
-                                name_text
-                            };
-                            drop(name_text);
-                            ui.text(&meta).text_sm().muted();
-                        });
+                            .alt(format_args!("drag {name}"));
+                        } else {
+                            show_icon(ui, &fallback, 96.0 * scale, format_args!("drag {name}"));
+                        }
+                        let name_text = ui.text(&name).font_bold();
+                        drop(name_text);
+                        ui.text(&meta).text_sm().muted();
+                    });
                 let next_icon = glyph_for(ui, "forward", theme.font_size_sm + 2.0);
                 if ui
                     .button(tr0("preview.next-file"))

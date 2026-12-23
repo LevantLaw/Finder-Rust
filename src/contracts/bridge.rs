@@ -7,15 +7,15 @@ use crate::error::AppError;
 #[serde(rename_all = "camelCase")]
 pub struct BridgeStatus {
     pub quicklook: bool,
-    pub file_promise: bool,
+    pub file_copy: bool,
 }
 
 pub trait PlatformBridge: Send + Sync {
     /// 用 QuickLook 面板预览文件。
     fn quicklook(&self, path: &str) -> Result<(), AppError>;
 
-    /// 把文件作为文件承诺（NSFilePromiseProvider）写入剪贴板，可粘贴进 Finder。
-    fn copy_file_promises(&self, paths: Vec<String>) -> Result<(), AppError>;
+    /// 把文件写入系统剪贴板（file URL），可粘贴进 Finder 与其他应用。
+    fn copy_files(&self, paths: Vec<String>) -> Result<(), AppError>;
 
     /// 当前可用的桥接能力。
     fn bridge_status(&self) -> BridgeStatus;
