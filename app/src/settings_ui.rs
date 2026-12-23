@@ -1239,7 +1239,7 @@ fn app_picker(
     candidates: &[crate::info::AppCandidate],
     selected: &str,
 ) -> Option<String> {
-    match crate::ui::open_with_picker(ui, label, candidates, selected, false)? {
+    match crate::ui::open_with_picker(ui, label, candidates, selected, Some(selected), false)? {
         crate::ui::PickedApp::App(bundle_id) => Some(bundle_id),
         crate::ui::PickedApp::Other => None,
     }

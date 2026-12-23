@@ -1015,6 +1015,7 @@ breadcrumb-choose-app = 请选择要打开的应用
 breadcrumb-app-failed = 打开应用失败：{ $arg0 }
 breadcrumb-app-opened = 已在 { $arg0 } 中打开
 breadcrumb-open-app = 在 { $arg0 } 中打开
+open-with-default = { $arg0 }（默认）
 ui-355 = 复制路径
 ui-356 = 固定到常用位置
 ui-357 = 简介

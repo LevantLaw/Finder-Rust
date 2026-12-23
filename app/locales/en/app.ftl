@@ -1015,6 +1015,7 @@ breadcrumb-choose-app = Choose an application
 breadcrumb-app-failed = Could not open application: { $arg0 }
 breadcrumb-app-opened = Opened in { $arg0 }
 breadcrumb-open-app = Open in { $arg0 }
+open-with-default = { $arg0 } (Default)
 ui-355 = Copy path
 ui-356 = Pin to frequent locations
 ui-357 = Info

@@ -118,9 +118,27 @@ impl FinderApp {
         const OUTER_MARGIN: f32 = 8.0;
         let frame_bg = theme.background;
         let (window_width, window_height) = ui.window_size();
+        // 窗格网格实际可用的宽高：扣掉左侧栏、顶栏、侧面板、外边距，窗口缩放时据此按比例分配。
+        let sidebar_width = (self.sidebar_prefs.width as f32).clamp(
+            crate::logic::sidebar::MIN_WIDTH as f32,
+            crate::logic::sidebar::MAX_WIDTH as f32,
+        );
+        let top_height = ui.title_bar_insets().height.max(50.0);
+        let mut grid_width = window_width - sidebar_width - 5.0 - 1.0 - OUTER_MARGIN;
+        if show_panel {
+            grid_width -= panel_width + 5.0;
+        }
+        let grid_height = window_height - top_height - OUTER_MARGIN * 2.0;
+        let viewport = (grid_width.max(1.0), grid_height.max(1.0));
         let previous = self.window.pane_sizes.clone();
         let mut sizes = std::mem::take(&mut self.window.pane_sizes);
-        sizes.fit(self.window.layout, &def, window_width, window_height);
+        let rebuilt = sizes.fit(self.window.layout, &def, window_width, window_height);
+        if !rebuilt {
+            if let Some(prev) = self.window.pane_viewport {
+                sizes.rescale(prev, viewport);
+            }
+        }
+        self.window.pane_viewport = Some(viewport);
         let grid = PaneGrid {
             columns: def.columns,
             slots,
@@ -208,6 +226,7 @@ impl FinderApp {
         let move_targets = self.context_move_targets.clone();
         let open_with_candidates = self.context_open_with.clone();
         let open_with_apps = self.context_open_with_apps.clone();
+        let open_with_default = self.context_open_with_default.clone();
         let airdrop_available = self.airdrop_available;
         let localsend_available = self.localsend_available;
         let quicklook_ok = self.quicklook_ok();
@@ -557,16 +576,52 @@ impl FinderApp {
                                                             super::compact_menu_theme(ui.theme());
                                                         ui.with_theme(theme, |ui| {
                                                             let mut shown = HashSet::new();
+                                                            // 默认应用固定在最上方，用横线与下方其他应用隔开。
+                                                            if let Some(app) = open_with_default
+                                                                .as_ref()
+                                                                .filter(|app| {
+                                                                    !is_builtin_open_with(
+                                                                        &app.bundle_id,
+                                                                    )
+                                                                })
+                                                            {
+                                                                let ic =
+                                                                    super::app_icons::open_with_icon(
+                                                                        ui,
+                                                                        app.icon_base64.as_deref(),
+                                                                    );
+                                                                let text = tr(
+                                                                    "open-with-default",
+                                                                    std::slice::from_ref(&app.name),
+                                                                );
+                                                                if ui
+                                                                    .menu_item(text)
+                                                                    .icon(ic)
+                                                                    .clicked()
+                                                                {
+                                                                    actions.push(open_with_action(
+                                                                        selected.clone(),
+                                                                        app.bundle_id.clone(),
+                                                                        always_ext.as_deref(),
+                                                                        always,
+                                                                    ));
+                                                                }
+                                                                shown.insert(app.bundle_id.clone());
+                                                                ui.menu_separator();
+                                                            }
+                                                            let mut lower_shown = false;
                                                             // 已配置但未置顶的普通应用。
                                                             for app in &open_with_apps {
                                                                 if app.is_top_level
                                                                     || is_builtin_open_with(
                                                                         &app.bundle_id,
                                                                     )
+                                                                    || shown.contains(&app.bundle_id)
                                                                 {
                                                                     continue;
                                                                 }
                                                                 shown.insert(app.bundle_id.clone());
+                                                                lower_shown = true;
                                                                 let ic =
                                                                 super::app_icons::open_with_icon(
                                                                     ui,
@@ -595,6 +650,7 @@ impl FinderApp {
                                                                     continue;
                                                                 }
                                                                 shown.insert(app.bundle_id.clone());
+                                                                lower_shown = true;
                                                                 let ic =
                                                                 super::app_icons::open_with_icon(
                                                                     ui,
@@ -613,7 +669,7 @@ impl FinderApp {
                                                                     ));
                                                                 }
                                                             }
-                                                            if !shown.is_empty() {
+                                                            if lower_shown {
                                                                 ui.menu_separator();
                                                             }
                                                             if ui.menu_item(tr0("ui.755")).clicked()
@@ -1057,6 +1113,39 @@ impl FinderApp {
                                                         super::compact_menu_theme(ui.theme());
                                                     ui.with_theme(theme, |ui| {
                                                         let mut shown = HashSet::new();
+                                                        if let Some(app) = open_with_default
+                                                            .as_ref()
+                                                            .filter(|app| {
+                                                                !is_builtin_open_with(
+                                                                    &app.bundle_id,
+                                                                )
+                                                            })
+                                                        {
+                                                            let ic =
+                                                                super::app_icons::open_with_icon(
+                                                                    ui,
+                                                                    app.icon_base64.as_deref(),
+                                                                );
+                                                            let text = tr(
+                                                                "open-with-default",
+                                                                std::slice::from_ref(&app.name),
+                                                            );
+                                                            if ui
+                                                                .menu_item(text)
+                                                                .icon(ic)
+                                                                .clicked()
+                                                            {
+                                                                actions.push(open_with_action(
+                                                                    vec![current.clone()],
+                                                                    app.bundle_id.clone(),
+                                                                    always_ext.as_deref(),
+                                                                    always,
+                                                                ));
+                                                            }
+                                                            shown.insert(app.bundle_id.clone());
+                                                            ui.menu_separator();
+                                                        }
+                                                        let mut lower_shown = false;
                                                         for app in &open_with_candidates {
                                                             if is_builtin_open_with(&app.bundle_id)
                                                                 || !shown
@@ -1064,6 +1153,7 @@ impl FinderApp {
                                                             {
                                                                 continue;
                                                             }
+                                                            lower_shown = true;
                                                             let ic =
                                                                 super::app_icons::open_with_icon(
                                                                     ui,
@@ -1082,7 +1172,7 @@ impl FinderApp {
                                                                 ));
                                                             }
                                                         }
-                                                        if !shown.is_empty() {
+                                                        if lower_shown {
                                                             ui.menu_separator();
                                                         }
                                                         if ui.menu_item(tr0("ui.755")).clicked() {

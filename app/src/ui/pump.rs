@@ -941,6 +941,7 @@ impl FinderApp {
                 AppEvent::ContextOpenWithLoaded {
                     op_id,
                     path,
+                    default_app,
                     candidates,
                 } => {
                     if self.context_open_with_path.as_deref() != Some(path.as_str())
@@ -949,6 +950,7 @@ impl FinderApp {
                         continue;
                     }
                     self.context_open_with = candidates;
+                    self.context_open_with_default = default_app;
                 }
                 AppEvent::MoveFolderChosen { paths, dest_dir } => {
                     if let Some(dest_dir) = dest_dir {

@@ -15,6 +15,27 @@ fn builtin_open_with_includes_finder_and_terminal() {
 }
 
 #[test]
+fn open_with_picker_puts_default_first_and_removes_it_from_the_rest() {
+    let app = |bundle_id: &str| crate::info::AppCandidate {
+        bundle_id: bundle_id.into(),
+        name: bundle_id.into(),
+        icon_base64: None,
+    };
+    let apps = vec![
+        app("com.example.a"),
+        app("com.example.b"),
+        app("com.example.c"),
+    ];
+    let (default, rest) = super::app_picker::split_default(&apps, Some("com.example.b"));
+    assert_eq!(default.map(|a| a.bundle_id.as_str()), Some("com.example.b"));
+    let rest_ids: Vec<&str> = rest.iter().map(|a| a.bundle_id.as_str()).collect();
+    assert_eq!(rest_ids, vec!["com.example.a", "com.example.c"]);
+    let (none, all) = super::app_picker::split_default(&apps, Some("com.example.missing"));
+    assert!(none.is_none());
+    assert_eq!(all.len(), 3);
+}
+
+#[test]
 fn open_with_extension_reads_the_suffix_only() {
     assert_eq!(
         super::app_icons::open_with_extension("/tmp/Report.TXT").as_deref(),

@@ -933,6 +933,8 @@ pub struct WindowState {
     pub workspace: Option<crate::workspace::WorkspacePage>,
     /// 窗格网格里用户拖出来的列宽与列内行高（像素）。
     pub pane_sizes: PaneSizes,
+    /// 上次绘制时窗格网格的可用宽高（像素）；窗口缩放时据此把增量按比例分给所有窗格。
+    pub pane_viewport: Option<(f32, f32)>,
 }
 
 /// 单个窗口的上下文：窗格状态与窗口级界面字段。
@@ -999,6 +1001,7 @@ impl WindowState {
             context_target: None,
             workspace: None,
             pane_sizes: PaneSizes::default(),
+            pane_viewport: None,
         }
     }
 

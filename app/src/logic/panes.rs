@@ -227,7 +227,14 @@ pub struct PaneSizes {
 
 impl PaneSizes {
     /// 让尺寸对上当前布局模板；布局或形状不符（切换过布局或首次渲染）时按权重与窗口大小重算默认值。
-    pub fn fit(&mut self, layout: PaneLayout, def: &PaneLayoutDef, width: f32, height: f32) {
+    /// 返回是否重算了默认值；重算时调用方不应再按比例缩放。
+    pub fn fit(
+        &mut self,
+        layout: PaneLayout,
+        def: &PaneLayoutDef,
+        width: f32,
+        height: f32,
+    ) -> bool {
         let count = def.columns as usize;
         let mut per_column = vec![0usize; count];
         for slot in &def.slots {
@@ -248,7 +255,7 @@ impl PaneSizes {
                 .chain(self.rows.iter().flatten())
                 .all(|size| *size > 0.0);
         if shaped {
-            return;
+            return false;
         }
         let weights: Vec<f32> = (0..count)
             .map(|col| {
@@ -275,6 +282,48 @@ impl PaneSizes {
                 vec![usable_height / rows as f32; rows]
             })
             .collect();
+        true
+    }
+
+    /// 窗格区域尺寸变化时按比例缩放已保存的列宽与行高。
+    ///
+    /// 每个分隔条占 5 像素，先从可用宽高里扣掉，再按新内容区与旧内容区的比例缩放，
+    /// 这样每个窗格都按同一比例增减，而不是让最右列或最下行吃掉全部增量。
+    pub fn rescale(&mut self, prev: (f32, f32), next: (f32, f32)) {
+        const HANDLE: f32 = 5.0;
+        if self.columns.is_empty()
+            || prev.0 <= 0.0
+            || prev.1 <= 0.0
+            || next.0 <= 0.0
+            || next.1 <= 0.0
+        {
+            return;
+        }
+        let cols = self.columns.len();
+        let handles_w = HANDLE * cols.saturating_sub(1) as f32;
+        let prev_w = (prev.0 - handles_w).max(1.0);
+        let next_w = (next.0 - handles_w).max(1.0);
+        let sx = next_w / prev_w;
+        if (sx - 1.0).abs() > 1e-4 {
+            for width in &mut self.columns {
+                *width *= sx;
+            }
+        }
+        for rows in &mut self.rows {
+            let n = rows.len();
+            if n == 0 {
+                continue;
+            }
+            let handles_h = HANDLE * n.saturating_sub(1) as f32;
+            let prev_h = (prev.1 - handles_h).max(1.0);
+            let next_h = (next.1 - handles_h).max(1.0);
+            let sy = next_h / prev_h;
+            if (sy - 1.0).abs() > 1e-4 {
+                for height in rows {
+                    *height *= sy;
+                }
+            }
+        }
     }
 }
 
@@ -496,6 +545,28 @@ mod tests {
             800.0,
         );
         assert!(sizes.columns[1] > sizes.columns[0]);
+    }
+
+    #[test]
+    fn pane_sizes_rescale_grows_all_panes_proportionally() {
+        // 两列，内容区 895（900 减去 5 像素分隔条）：左列 600，右列实际 295。
+        let mut sizes = PaneSizes {
+            layout: Some(PaneLayout::TwoColumns),
+            columns: vec![600.0, 295.0],
+            rows: vec![vec![400.0], vec![400.0]],
+        };
+        // 窗口变宽 100 像素：新内容区 995，左列按 995/895 放大，右列余量同比例增加。
+        sizes.rescale((900.0, 416.0), (1000.0, 416.0));
+        let ratio = 995.0 / 895.0;
+        assert!((sizes.columns[0] - 600.0 * ratio).abs() < 0.01);
+        let right = 995.0 - sizes.columns[0];
+        assert!((right - 295.0 * ratio).abs() < 0.01);
+        // 行高未变，不应缩放。
+        assert_eq!(sizes.rows, vec![vec![400.0], vec![400.0]]);
+
+        // 高度增加 116：每个单行窗格的可用高度同比例增加。
+        sizes.rescale((1000.0, 416.0), (1000.0, 532.0));
+        assert!((sizes.rows[0][0] - 400.0 * (532.0 / 416.0)).abs() < 0.01);
     }
 
     #[test]

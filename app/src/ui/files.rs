@@ -1253,6 +1253,7 @@ impl FinderApp {
         let target = path.or_else(|| Some(self.window.panes[pool].path.clone()));
         self.context_open_with_path = target.clone();
         self.context_open_with.clear();
+        self.context_open_with_default = None;
         if let Some(target) = target {
             let op_id = self.next_op();
             self.context_open_with_op = op_id;
@@ -1261,6 +1262,11 @@ impl FinderApp {
             let _ = thread::Builder::new()
                 .name("finder-context-open-with".into())
                 .spawn(move || {
+                    let default_app = services
+                        .default_application(target.clone())
+                        .ok()
+                        .flatten()
+                        .and_then(|raw| info::parse_default_application(&raw));
                     let candidates = services
                         .applications_for_path(target.clone())
                         .ok()
@@ -1269,6 +1275,7 @@ impl FinderApp {
                     sink.send(AppEvent::ContextOpenWithLoaded {
                         op_id,
                         path: target,
+                        default_app,
                         candidates,
                     });
                 });

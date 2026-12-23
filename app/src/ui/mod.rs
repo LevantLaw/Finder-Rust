@@ -242,6 +242,8 @@ pub struct FinderApp {
     /// 右键菜单「打开方式」候选：查询目标路径 → 候选应用列表（异步加载后填入）。
     context_open_with_path: Option<String>,
     context_open_with: Vec<crate::info::AppCandidate>,
+    /// 右键菜单「打开方式」对应的系统默认应用，用于置顶显示并标注「（默认）」。
+    context_open_with_default: Option<crate::info::DefaultApplication>,
     /// 右键菜单「打开方式」里用户配置的应用（置顶项会直接出现在首层菜单）。
     context_open_with_apps: Vec<crate::state::OpenWithApp>,
     /// 最近一次候选查询的 op 编号，用于丢弃过期结果。
@@ -608,6 +610,7 @@ impl FinderApp {
             pending_copy_text: None,
             context_open_with_path: None,
             context_open_with: Vec::new(),
+            context_open_with_default: None,
             context_open_with_apps: Vec::new(),
             context_open_with_op: 0,
             pinned_paths: Vec::new(),

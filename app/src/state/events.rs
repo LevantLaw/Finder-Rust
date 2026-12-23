@@ -251,6 +251,7 @@ pub enum AppEvent {
     ContextOpenWithLoaded {
         op_id: u64,
         path: String,
+        default_app: Option<crate::info::DefaultApplication>,
         candidates: Vec<crate::info::AppCandidate>,
     },
     /// 「移动到…→ 选取…」选完目标目录的结果。

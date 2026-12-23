@@ -1122,6 +1122,10 @@ impl FinderApp {
                                             &tr0("ui-754"),
                                             &entries,
                                             &self.info.selected_app,
+                                            self.info
+                                                .default_app
+                                                .as_ref()
+                                                .map(|app| app.bundle_id.as_str()),
                                             true,
                                         );
                                         match chosen {

@@ -1015,6 +1015,7 @@ breadcrumb-choose-app = 請選擇要開啟的應用
 breadcrumb-app-failed = 開啟應用失敗：{ $arg0 }
 breadcrumb-app-opened = 已在 { $arg0 } 中開啟
 breadcrumb-open-app = 在 { $arg0 } 中開啟
+open-with-default = { $arg0 }（預設）
 ui-355 = 複製路徑
 ui-356 = 固定到常用位置
 ui-357 = 簡介
