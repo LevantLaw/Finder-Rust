@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AppError, FileEntry, OpReport};
+use crate::{AppError, ErrorCode, FileEntry, OpReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,6 +258,10 @@ pub trait BatchRenameService: Send + Sync {
     fn preview(&self, request: &BatchRenameRequest) -> Result<BatchRenamePlan, AppError>;
     fn execute(&self, request: &BatchRenameRequest) -> Result<OpReport, AppError>;
     fn undo(&self) -> Result<OpReport, AppError>;
+    /// 重做最近一次撤销的批量重命名；没有可重做的内容时返回 `NotFound`。
+    fn redo(&self) -> Result<OpReport, AppError> {
+        Err(AppError::new(ErrorCode::NotFound, "没有可重做的批量重命名"))
+    }
     /// 最近一次可撤销批量重命名的完成时间（毫秒），用于与任务队列比较先后。
     fn last_undo_at(&self) -> Option<i64> {
         None

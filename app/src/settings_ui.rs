@@ -393,6 +393,7 @@ fn render_general(ui: &mut Ui<'_>, d: &mut GeneralData, actions: &mut Vec<Settin
     ];
     let mut language = d.language.clone();
     let mut hide = d.hide_status_bar_icon;
+    let mut confirm_quit = d.confirm_before_quit;
     let mut manager = d.manager_is_default;
     section(ui, tr0("settings.system"), |ui| {
         group(ui, |ui| {
@@ -423,6 +424,15 @@ fn render_general(ui: &mut Ui<'_>, d: &mut GeneralData, actions: &mut Vec<Settin
                     actions.push(SettingsAction::BoolChanged {
                         key: "app.hide_status_bar_icon".into(),
                         value: hide,
+                    });
+                }
+            });
+            ui.separator();
+            row(ui, tr0("settings.confirm_before_quit"), None, |ui| {
+                if row_switch(ui, &mut confirm_quit, &tr0("settings.confirm_before_quit")) {
+                    actions.push(SettingsAction::BoolChanged {
+                        key: "confirm_before_quit".into(),
+                        value: confirm_quit,
                     });
                 }
             });
@@ -529,10 +539,6 @@ fn render_permissions(ui: &mut Ui<'_>, d: &GeneralData, actions: &mut Vec<Settin
 /// 通知（toast）：显示时长与类目开关。
 fn render_notifications(ui: &mut Ui<'_>, d: &mut GeneralData, actions: &mut Vec<SettingsAction>) {
     let durations: Vec<(String, String)> = vec![
-        (
-            "follow".into(),
-            tr0("settings.notifications.duration_follow"),
-        ),
         ("3".into(), tr0("settings.notifications.duration_3s")),
         ("4".into(), tr0("settings.notifications.duration_4s")),
         ("6".into(), tr0("settings.notifications.duration_6s")),
@@ -876,11 +882,21 @@ fn render_display(
         });
     });
 
+    let mut show_size = d.show_icon_file_size;
     let mut master = d
         .thumbnails
         .get(crate::logic::thumbnail::ThumbnailSettingKey::Master);
     section(ui, tr0("settings.document-thumbnails"), |ui| {
         group(ui, |ui| {
+            row(ui, tr0("settings.show-icon-file-size"), None, |ui| {
+                if row_switch(ui, &mut show_size, &tr0("settings.show-icon-file-size")) {
+                    actions.push(SettingsAction::BoolChanged {
+                        key: "show_icon_file_size".into(),
+                        value: show_size,
+                    });
+                }
+            });
+            ui.separator();
             row(ui, tr0("settings.document-thumbnails"), None, |ui| {
                 if row_switch(ui, &mut master, &tr0("settings.document-thumbnails")) {
                     actions.push(SettingsAction::BoolChanged {

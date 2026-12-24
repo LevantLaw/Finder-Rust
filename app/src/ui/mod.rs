@@ -10,10 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app_services::FinderServices;
 use contracts::{
-    AppError, BatchRenameRequest, ColorScheme, ConflictAction, FileEntry, ListDirRequest,
-    LocalSendStatus, MountInfo, NetworkLocation, OpFailure, OpReport, PluginExecuteRequest,
-    PluginFile, RemoteServiceType, SearchRequest, SftpConnectionRequest, Tag, TaskConflictOverride,
-    TaskKind, TaskSnapshot, TaskStatus, ThemeSettings,
+    AppError, BatchRenameRequest, ColorScheme, ConflictAction, ErrorCode, FileEntry,
+    ListDirRequest, LocalSendStatus, MountInfo, NetworkLocation, OpFailure, OpReport,
+    PluginExecuteRequest, PluginFile, RemoteServiceType, SearchRequest, SftpConnectionRequest, Tag,
+    TaskConflictOverride, TaskKind, TaskSnapshot, TaskStatus, ThemeSettings,
 };
 use cpui::{
     Align, App, AppControl, Appearance, Key, KeyCode, Options, Response, Shortcut, Side, Ui, Window,
@@ -159,8 +159,15 @@ pub struct FinderApp {
     ui_font_size: u32,
     /// 窗格文件名字号（像素）。
     pane_font_size: u32,
-    /// 图标名称大小（像素）。
+    /// 图标名称大小（像素），图标下方的文件大小文字也用这个字号。
     icon_label_size: u32,
+    /// 是否在图标下方展示文件大小。
+    show_icon_file_size: bool,
+    /// 退出应用前是否弹出确认对话框。
+    confirm_before_quit: bool,
+    /// 退出确认对话框是否正在等待用户选择。
+    quit_confirm_open: bool,
+    quit_dialog_open: bool,
     font_family: String,
     language: String,
     images: ImageCache,
@@ -366,8 +373,10 @@ struct PendingToast {
     key: String,
     undo: bool,
     danger: bool,
-    /// 危险操作（删除、移动、剪切式粘贴）：撤销按钮用红色，且不自动关闭。
+    /// 危险操作（删除、移动、剪切式粘贴）：撤销按钮用红色。
     destructive: bool,
+    /// 常驻提示：只有永久删除会用，需要用户确认关闭。
+    persistent: bool,
     category: crate::logic::notify::ToastCategory,
 }
 
@@ -427,6 +436,9 @@ pub(super) fn binding_tooltip(label: &str, binding: &str) -> String {
     }
 }
 
+/// 记录「是否已经自动接管过默认文件夹处理程序」的设置键。
+pub(super) const DEFAULT_MANAGER_INITIALIZED_KEY: &str = "app.default_manager_initialized";
+
 impl FinderApp {
     pub fn new() -> Self {
         let mut app = Self::with_language(None);
@@ -440,28 +452,36 @@ impl FinderApp {
 
     /// 首次启动默认接管「在访达中打开」，只自动执行一次，用户之后可以手动关闭。
     fn ensure_default_manager(&self) {
-        const KEY: &str = "app.default_manager_initialized";
         let services = Arc::clone(&self.shared.services);
         let _ = thread::Builder::new()
             .name("finder-default-manager".into())
             .spawn(move || {
-                if services
-                    .get_setting(KEY.to_owned())
-                    .ok()
-                    .flatten()
-                    .is_some()
-                {
-                    return;
-                }
-                let status = services.default_folder_handler_status();
-                if status.is_default.is_none() {
-                    return;
-                }
-                if status.is_default == Some(false) {
-                    let _ = services.set_default_folder_handler(false);
-                }
-                let _ = services.set_setting(KEY.to_owned(), "true".to_owned());
+                Self::try_take_over_default_manager(&services);
             });
+    }
+
+    /// 自动接管「在 Finder 中打开」：只有接管成功或已经是默认处理程序时才记下已初始化标记，
+    /// 失败（例如还没拿到完全磁盘访问权限）时留待权限变化后再试。
+    fn try_take_over_default_manager(services: &FinderServices) {
+        if services
+            .get_setting(DEFAULT_MANAGER_INITIALIZED_KEY.to_owned())
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        let status = services.default_folder_handler_status();
+        if status.is_default.is_none() {
+            return;
+        }
+        if status.is_default == Some(false) && services.set_default_folder_handler(false).is_err() {
+            return;
+        }
+        let _ = services.set_setting(
+            DEFAULT_MANAGER_INITIALIZED_KEY.to_owned(),
+            "true".to_owned(),
+        );
     }
 
     /// 处理系统（如 macOS「在 Finder 中打开」/ LaunchServices）或命令行传入的外部路径。
@@ -526,6 +546,18 @@ impl FinderApp {
                 .unwrap_or(ColorScheme::System),
         );
         let font_sizes = theme::read_font_sizes(services.settings.as_ref());
+        let show_icon_file_size = services
+            .get_setting("show_icon_file_size".into())
+            .ok()
+            .flatten()
+            .map(|value| value != "false")
+            .unwrap_or(false);
+        let confirm_before_quit = services
+            .get_setting("confirm_before_quit".into())
+            .ok()
+            .flatten()
+            .map(|value| value != "false")
+            .unwrap_or(true);
         let thumbnail_settings = images::read_thumbnail_settings(services.settings.as_ref());
         let toast_settings = crate::logic::notify::read_settings(services.settings.as_ref());
         let settings_version = services.settings_version();
@@ -551,6 +583,10 @@ impl FinderApp {
             ui_font_size: font_sizes.ui,
             pane_font_size: font_sizes.pane,
             icon_label_size: font_sizes.icon_label,
+            show_icon_file_size,
+            confirm_before_quit,
+            quit_confirm_open: false,
+            quit_dialog_open: false,
             font_family,
             language,
             images: ImageCache::new(images::MAX_CACHE_BYTES),
@@ -1075,6 +1111,22 @@ impl App for FinderApp {
             self.settings_version = version;
             self.thumbnail_settings =
                 images::read_thumbnail_settings(self.shared.services.settings.as_ref());
+            self.show_icon_file_size = self
+                .shared
+                .services
+                .get_setting("show_icon_file_size".into())
+                .ok()
+                .flatten()
+                .map(|value| value != "false")
+                .unwrap_or(false);
+            self.confirm_before_quit = self
+                .shared
+                .services
+                .get_setting("confirm_before_quit".into())
+                .ok()
+                .flatten()
+                .map(|value| value != "false")
+                .unwrap_or(true);
             self.toast_settings =
                 crate::logic::notify::read_settings(self.shared.services.settings.as_ref());
             self.refresh_tools_ai_enabled();
@@ -1192,6 +1244,7 @@ impl App for FinderApp {
         });
         self.rebuild_dirty();
         self.render_dialogs(ui);
+        self.render_quit_confirm(ui);
         self.render_search_overlay(ui);
         self.render_permission_prompt(ui);
         self.render_settings(ui);
@@ -1219,10 +1272,10 @@ impl App for FinderApp {
                     .action_tone(tone)
                     .action(tr0("tasks.literal.015"), Command::Undo);
             }
-            if pending.destructive {
+            if pending.persistent {
                 toast = toast.persistent();
-            } else if let Some(duration) = self.toast_settings.duration {
-                toast = toast.duration(duration);
+            } else {
+                toast = toast.duration(self.toast_settings.duration);
             }
             drop(toast);
         }
@@ -1240,8 +1293,12 @@ impl App for FinderApp {
     }
 
     fn quit_requested(&mut self, _windows: &[Window]) -> bool {
-        // 退出应用时不再走「关闭主窗口改为隐藏」，直接允许退出。
-        true
+        // 退出前先弹确认框；确认框已在显示时再按一次 ⌘Q 视为确认。
+        if !self.confirm_before_quit || self.quit_confirm_open {
+            return true;
+        }
+        self.quit_confirm_open = true;
+        false
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {

@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use cpui::Key;
 use cpui_test::{Harness, Role, Setup};
 use finder_desktop::i18n::tr0;
 use finder_desktop::logic::home_scripts::{
@@ -156,9 +155,9 @@ fn home_lists_recent_paths_files_and_downloads() {
     wait_for(&mut harness, "in downloads", |harness| {
         harness.find(Role::Label, "dl.txt").is_some()
     });
-    harness.click(Role::Label, "dl.txt");
-    harness.frame();
-    harness.key(Key::Enter);
+    // 等过双击判定窗口，避免和上一次双击连成三击、四击。
+    harness.advance(Duration::from_millis(600));
+    harness.double_click(Role::Label, "dl.txt");
     harness.frame();
     harness.click(Role::Link, &tr0("sidebar.workbench"));
     wait_for(&mut harness, "home page", |harness| {

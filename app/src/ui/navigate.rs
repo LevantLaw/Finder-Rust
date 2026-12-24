@@ -637,6 +637,42 @@ impl FinderApp {
         normalize_path(&format!("{base}/{expanded}"))
     }
 
+    /// 打开当前选中的全部条目：目录导航到第一个，文件一次性交给系统打开。
+    pub(super) fn open_selection(&mut self, pool: usize) {
+        let paths = self.selected_in_order(pool);
+        if paths.is_empty() {
+            return;
+        }
+        let mut files = Vec::new();
+        let mut first_dir = None;
+        for path in paths {
+            let is_dir = self.window.panes[pool]
+                .find_entry(&path)
+                .is_some_and(|entry| entry.is_dir());
+            if is_dir {
+                if first_dir.is_none() {
+                    first_dir = Some(path);
+                }
+            } else {
+                files.push(path);
+            }
+        }
+        if let Some(dir) = first_dir {
+            self.navigate(pool, dir);
+        }
+        if !files.is_empty() {
+            for path in &files {
+                self.window.recent_files = add_recent(&self.window.recent_files, path, 20);
+            }
+            let services = Arc::clone(&self.shared.services);
+            let _ = thread::Builder::new()
+                .name("finder-open".into())
+                .spawn(move || {
+                    let _ = services.open_entries(files);
+                });
+        }
+    }
+
     pub(super) fn open_entry(&mut self, pool: usize, path: String, is_dir: bool) {
         if is_dir {
             self.navigate(pool, path);

@@ -74,6 +74,9 @@ pub(super) struct Runner<A: App> {
     keymap: Arc<Keymap>,
     /// The application badge, shown for all windows.
     badge: Option<String>,
+    /// A close was refused by the app; `App::update` runs once more so it can react (hide a
+    /// window, show a confirmation dialog) without waiting for the next wake.
+    close_refused: bool,
     /// Changes of the screens are followed.
     screens_watched: bool,
     /// Unread in a browser, where `run` returns before the loop starts.
@@ -142,6 +145,7 @@ impl<A: App> Runner<A> {
             style,
             keymap,
             badge: None,
+            close_refused: false,
             screens_watched: false,
             error: None,
         }
@@ -545,7 +549,8 @@ impl<A: App> Runner<A> {
             minimize: Vec::new(),
             quit: output.quit,
         };
-        if self.apply(event_loop, requests) {
+        let closed = self.apply(event_loop, requests);
+        if closed || std::mem::take(&mut self.close_refused) {
             self.update(event_loop, false, &[]);
         }
         // A first frame that resized the window shows it with the next, drawn at that size.
@@ -618,6 +623,7 @@ impl<A: App> Runner<A> {
             return true;
         }
         self.views[index].redraw();
+        self.close_refused = true;
         false
     }
 
@@ -802,8 +808,11 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         }
         match event {
             WindowEvent::CloseRequested => {
-                // Then `App::update`, which by default exits if no window is left.
-                if self.close_if_agreed(index) {
+                // Then `App::update`, which by default exits if no window is left, and also when
+                // the close was refused so the app can hide the window or ask to confirm.
+                let closed = self.close_if_agreed(index);
+                let refused = std::mem::take(&mut self.close_refused);
+                if closed || refused {
                     self.update(event_loop, false, &[]);
                 }
             }

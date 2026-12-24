@@ -24,7 +24,6 @@ fn translations_are_complete_and_render_arguments() {
         "settings.notifications.file_ops",
         "settings.notifications.copy_path",
         "settings.notifications.duration_3s",
-        "settings.notifications.duration_follow",
         "settings.about.links",
         "settings.about.release_notes",
         "settings.about.view",

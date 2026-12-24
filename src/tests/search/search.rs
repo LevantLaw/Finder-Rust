@@ -648,13 +648,39 @@ impl PhotoAnalysisService for FakePhotoAnalyzer {
 }
 
 #[test]
-fn auto_analysis_defaults_off_and_respects_setting() {
-    let root = TempDir::new("auto-ai-off");
+fn auto_analysis_defaults_on_and_respects_setting() {
+    // 没保存过设置时按开启处理，扫描图片会自动分析并写入索引。
+    let root = TempDir::new("auto-ai-default");
     let photo = root.path().join("photo.png");
     fs::write(&photo, b"fake image").unwrap();
     let store = std::sync::Arc::new(MemoryAnalysisStore::default());
     let analyzer = std::sync::Arc::new(FakePhotoAnalyzer::new("猫", "secret text"));
     let settings = std::sync::Arc::new(TestSettings { ai: None });
+    let index = SqliteSearch::open_in_memory()
+        .unwrap()
+        .with_photo_analysis(store.clone())
+        .with_photo_analyzer(analyzer.clone(), settings);
+    index
+        .index_directory(root.path().to_str().unwrap())
+        .unwrap();
+    assert_eq!(analyzer.calls(), 1);
+    assert!(store
+        .analysis_for(&photo.to_string_lossy())
+        .unwrap()
+        .is_some());
+    assert_eq!(index.search(&request("secret")).unwrap().len(), 1);
+}
+
+#[test]
+fn auto_analysis_off_when_setting_disabled() {
+    let root = TempDir::new("auto-ai-off");
+    let photo = root.path().join("photo.png");
+    fs::write(&photo, b"fake image").unwrap();
+    let store = std::sync::Arc::new(MemoryAnalysisStore::default());
+    let analyzer = std::sync::Arc::new(FakePhotoAnalyzer::new("猫", "secret text"));
+    let settings = std::sync::Arc::new(TestSettings {
+        ai: Some("false".into()),
+    });
     let index = SqliteSearch::open_in_memory()
         .unwrap()
         .with_photo_analysis(store.clone())

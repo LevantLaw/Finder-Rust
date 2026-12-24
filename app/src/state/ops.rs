@@ -145,6 +145,7 @@ pub enum OpKind {
     BatchExecute,
     BatchUndo,
     UndoLast,
+    RedoLast,
     Tags,
     Rating,
     /// 右键菜单里直接调系统服务（访达显示、终端、打开方式、复制文件引用、AirDrop）。
@@ -314,6 +315,7 @@ pub enum FileAction {
     PutBack,
     EmptyTrash,
     Undo,
+    Redo,
     BatchRename,
     ToggleTag { paths: Vec<String>, tag_id: String },
     SetRating { paths: Vec<String>, stars: u8 },
@@ -328,7 +330,8 @@ pub enum ActiveDialog {
         parent: String,
     },
     Rename {
-        path: String,
+        pool: usize,
+        paths: Vec<String>,
     },
     Confirm {
         title_key: String,

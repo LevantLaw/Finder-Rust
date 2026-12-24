@@ -120,6 +120,11 @@ impl FinderApp {
         self.icon_label_size
     }
 
+    /// 测试访问器：是否在图标下方展示文件大小。
+    pub fn show_icon_file_size(&self) -> bool {
+        self.show_icon_file_size
+    }
+
     pub fn setting_value(&self, key: &str) -> Option<String> {
         self.shared
             .services
@@ -413,9 +418,19 @@ impl FinderApp {
 
     /// 重新探测系统权限，结果直接写回通用页数据（不重建整页，避免闪一下）。
     pub(super) fn refresh_permission_rows(&mut self) {
-        self.permissions = crate::permissions::probe_all();
+        let previous = std::mem::replace(&mut self.permissions, crate::permissions::probe_all());
+        // 刚拿到新权限时重试一次默认管理器接管（之前可能因权限不足失败）。
+        let newly_granted = self.permissions.iter().any(|state| {
+            state.granted
+                && !previous
+                    .iter()
+                    .any(|old| old.kind == state.kind && old.granted)
+        });
         if let Some(SettingsPageData::General(d)) = self.settings.data.as_mut() {
             d.permissions = self.permissions.clone();
+        }
+        if newly_granted {
+            self.ensure_default_manager();
         }
     }
 
@@ -815,6 +830,11 @@ impl FinderApp {
                     .name("finder-settings".into())
                     .spawn(move || {
                         let outcome = services.set_default_folder_handler(!on);
+                        // 用户手动改过开关后就不再自动接管（即使手动关掉）。
+                        let _ = services.set_setting(
+                            DEFAULT_MANAGER_INITIALIZED_KEY.to_owned(),
+                            "true".to_owned(),
+                        );
                         let message = outcome
                             .as_ref()
                             .err()

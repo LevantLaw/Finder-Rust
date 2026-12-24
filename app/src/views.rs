@@ -36,8 +36,10 @@ pub struct ViewCtx<'a> {
     pub now_ms: i64,
     pub thumbnail_settings: &'a ThumbnailSettings,
     pub device_pixel_ratio: f64,
-    /// 图标名称字号（像素），来自设置。
+    /// 图标名称字号（像素），来自设置；图标下方的文件大小也用这个字号。
     pub icon_label_size: f32,
+    /// 是否在图标下方展示文件大小。
+    pub show_icon_file_size: bool,
 }
 
 /// 把缩略图等比缩放进 `max_w × max_h` 的格子（不拉伸、不裁剪），返回实际显示尺寸。
@@ -283,11 +285,9 @@ fn register_background_drop(
     }
 }
 
-fn drop_hover_bg(theme: cpui::Theme, selected: bool, dragging: bool) -> cpui::Color {
+fn drop_hover_bg(theme: cpui::Theme, selected: bool) -> cpui::Color {
     if selected {
         theme.accent.alpha(0.16)
-    } else if dragging {
-        theme.accent.alpha(0.08)
     } else {
         theme.background
     }
@@ -635,8 +635,9 @@ fn render_list(
                         );
                         let fallback = descriptor_for(ui, &entry.icon, 16.0 * scale);
                         let selected = selected_paths.contains(&entry.logic.path);
-                        let bg = drop_hover_bg(theme, selected, dragging);
-                        let hover_bg = if dragging {
+                        let bg = drop_hover_bg(theme, selected);
+                        // 拖动时只高亮可作为投放目标的文件夹，其余行保持普通悬停。
+                        let hover_bg = if dragging && entry.is_dir() {
                             theme.accent.alpha(0.16)
                         } else {
                             theme.muted
@@ -779,11 +780,18 @@ fn render_grid(
     let label_size = theme.text_size(ctx.icon_label_size * scale);
     // 格子至少容纳首行 8 个汉字，字号或缩放变大时同步加宽。
     let cell_w = icon_cell_width(96.0 * scale, label_size);
-    let cell_h = (icon_size + 4.0 + label_size * 3.0 + 8.0).max(96.0 * scale);
+    // 名称行距比默认的 1.5 倍收窄一点，两行名称贴得更紧。
+    let label_line_h = label_size * 1.3;
+    let annotation_h = if ctx.show_icon_file_size {
+        label_size + 2.0
+    } else {
+        0.0
+    };
+    let cell_h = (icon_size + 2.0 + label_line_h * 2.0 + annotation_h + 10.0).max(96.0 * scale);
     let header_h = 30.0 * scale;
     // 每行列数按当前可用宽度减去左右留白、再按格子宽度和格间距算出来；
     // 窗口缩放、多窗格与 cmd+/- 改格子尺寸时都会跟着变化，不固定列数。
-    const GRID_GAP: f32 = 2.0;
+    const GRID_GAP: f32 = 4.0;
     const GRID_PAD: f32 = 8.0;
     let available = ui.available_width();
     let width = if available > 12.0 {
@@ -891,8 +899,9 @@ fn render_grid(
                                 );
                                 let fallback = descriptor_for(ui, &entry.icon, icon_size);
                                 let selected = selected_paths.contains(&entry.logic.path);
-                                let bg = drop_hover_bg(theme, selected, dragging);
-                                let hover_bg = if dragging {
+                                let bg = drop_hover_bg(theme, selected);
+                                // 拖动时只高亮可作为投放目标的文件夹，其余行保持普通悬停。
+                                let hover_bg = if dragging && entry.is_dir() {
                                     theme.accent.alpha(0.16)
                                 } else {
                                     theme.muted
@@ -905,7 +914,7 @@ fn render_grid(
                                     .h(cell_h)
                                     .items_center()
                                     .justify_start()
-                                    .gap(4)
+                                    .gap(2)
                                     .rounded_md()
                                     .bg(bg)
                                     .hover(move |style| style.bg(hover_bg))
@@ -934,7 +943,7 @@ fn render_grid(
                                                     );
                                                 }
                                             });
-                                        let label_w = (cell_w - 8.0).max(40.0);
+                                        let label_w = (cell_w - 12.0).max(40.0);
                                         let label = {
                                             let font = cpui::Font::ui(label_size);
                                             let fonts = ui.font_system();
@@ -945,6 +954,7 @@ fn render_grid(
                                         let name_text = ui
                                             .text(label)
                                             .text_size(ctx.icon_label_size * scale)
+                                            .line_height(ctx.icon_label_size * scale * 1.3)
                                             .aria_label(&entry.logic.name);
                                         let name_text = if cut {
                                             name_text
@@ -956,6 +966,16 @@ fn render_grid(
                                             .line_clamp(2)
                                             .w(label_w)
                                             .text_align(Align::Center);
+                                        if ctx.show_icon_file_size && !entry.is_dir() {
+                                            // 注释文字用强调色（蓝色），并往上收一点，和名称挨紧。
+                                            ui.text(size_text(entry))
+                                                .text_size(ctx.icon_label_size * scale)
+                                                .text_color(theme.accent)
+                                                .mt(-1.0)
+                                                .line_clamp(1)
+                                                .w(label_w)
+                                                .text_align(Align::Center);
+                                        }
                                         icon_resp
                                     });
                                 let drag = register_entry_drag_drop(

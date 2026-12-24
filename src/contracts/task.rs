@@ -91,6 +91,14 @@ pub trait TaskQueue: Send + Sync {
     fn cancel(&self, id: &str) -> Result<(), AppError>;
     fn retry(&self, id: &str) -> Result<(), AppError>;
     fn undo(&self, id: &str) -> Result<(), AppError>;
+    /// 重做一次已撤销的任务；没有可重做的内容时返回 `NotFound`。
+    fn redo(&self, id: &str) -> Result<(), AppError> {
+        let _ = id;
+        Err(AppError::new(
+            crate::ErrorCode::NotFound,
+            "没有可重做的操作",
+        ))
+    }
     fn snapshot(&self) -> Vec<TaskSnapshot>;
 
     /// 撤销最近一个可撤销的任务，返回任务 id；没有可撤销任务时返回 `None`。

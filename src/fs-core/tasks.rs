@@ -51,6 +51,8 @@ struct TaskState {
     failures: Vec<OpFailure>,
     completed_paths: Vec<String>,
     pairs: Vec<OpPair>,
+    /// 被撤销的配对，按原顺序保存，供重做时正向重放。
+    undone_pairs: Vec<OpPair>,
     files_done: u32,
     files_total: u32,
 }
@@ -404,9 +406,81 @@ impl TaskQueue for TaskRunner {
         let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
         remaining.reverse();
         state.pairs = remaining;
+        undone.reverse();
+        state.undone_pairs = undone;
         state.completed_paths.clear();
         state.status = Some(if state.pairs.is_empty() {
             TaskStatus::Undone
+        } else {
+            TaskStatus::Failed
+        });
+        match last_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    fn redo(&self, id: &str) -> Result<(), AppError> {
+        let task = self.get(id)?;
+        let pairs = {
+            let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.undone_pairs.is_empty() {
+                return Err(AppError::new(ErrorCode::NotFound, "没有可重做的操作"));
+            }
+            state.paused = false;
+            state.cancelled = false;
+            state.status = Some(TaskStatus::Running);
+            std::mem::take(&mut state.undone_pairs)
+        };
+        let mut redone = Vec::new();
+        let mut failed = Vec::new();
+        let mut last_error = None;
+        // 按原顺序重放，嵌套目录先重建父项。
+        for pair in pairs {
+            let dest = pair
+                .target
+                .rsplit_once('/')
+                .map(|(dir, _)| if dir.is_empty() { "/" } else { dir })
+                .unwrap_or("/");
+            let result = match task.kind {
+                TaskKind::Copy => self.ops.copy(
+                    std::slice::from_ref(&pair.source),
+                    dest,
+                    ConflictAction::KeepBoth,
+                ),
+                TaskKind::Move => self.ops.move_entries(
+                    std::slice::from_ref(&pair.source),
+                    dest,
+                    ConflictAction::KeepBoth,
+                ),
+                TaskKind::Trash => self.ops.delete_to_trash(std::slice::from_ref(&pair.source)),
+            };
+            match result {
+                Ok(report) if !report.pairs.is_empty() => redone.extend(report.pairs),
+                Ok(report) => {
+                    last_error = Some(AppError::new(
+                        ErrorCode::Io,
+                        report
+                            .failures
+                            .first()
+                            .map(|failure| failure.message.clone())
+                            .unwrap_or_else(|| "重做失败".to_string()),
+                    ));
+                    failed.push(pair);
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                    failed.push(pair);
+                }
+            }
+        }
+        self.sync_tags(task.kind, &redone, false);
+        let mut state = task.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.completed_paths = redone.iter().map(|pair| pair.target.clone()).collect();
+        state.pairs = redone;
+        state.undone_pairs = failed;
+        state.status = Some(if state.undone_pairs.is_empty() {
+            TaskStatus::Completed
         } else {
             TaskStatus::Failed
         });

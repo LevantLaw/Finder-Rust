@@ -34,7 +34,7 @@ pub const FONT_ICON_LABEL_SIZE_KEY: &str = "icon_label_size_px";
 /// 窗格内文件名字号（像素）。
 pub const FONT_PANE_SIZE_KEY: &str = "pane_font_size_px";
 pub const DEFAULT_UI_FONT_SIZE: u32 = 13;
-pub const DEFAULT_ICON_LABEL_SIZE: u32 = 11;
+pub const DEFAULT_ICON_LABEL_SIZE: u32 = 10;
 pub const MIN_UI_FONT_SIZE: u32 = 10;
 pub const MAX_UI_FONT_SIZE: u32 = 22;
 pub const MIN_ICON_LABEL_SIZE: u32 = 8;

@@ -332,6 +332,7 @@ impl FinderApp {
                                 thumbnail_settings: &thumbnail_settings,
                                 device_pixel_ratio: ui.scale_factor() as f64,
                                 icon_label_size: self.icon_label_size as f32,
+                                show_icon_file_size: self.show_icon_file_size,
                             };
                             if let Some(flat) = pane.pending_scroll {
                                 if flat >= pane.flat_indices.len() {
@@ -434,7 +435,6 @@ impl FinderApp {
                                                             .icon(ic_rename)
                                                             .ghost()
                                                             .small()
-                                                            .icon_only()
                                                             .tooltip(tip(&rename_label, "enter"))
                                                             .disabled(!has_selection)
                                                             .clicked()
@@ -462,7 +462,6 @@ impl FinderApp {
                                                             .icon(ic_copy)
                                                             .ghost()
                                                             .small()
-                                                            .icon_only()
                                                             .tooltip(tip(&tr0("ui.348"), "cmd-c"))
                                                             .disabled(!has_selection)
                                                             .clicked()
@@ -483,7 +482,6 @@ impl FinderApp {
                                                             .icon(ic_cut)
                                                             .ghost()
                                                             .small()
-                                                            .icon_only()
                                                             .tooltip(tip(&tr0("ui.007"), "cmd-x"))
                                                             .disabled(!has_selection)
                                                             .clicked()
@@ -504,7 +502,6 @@ impl FinderApp {
                                                             .icon(ic_delete)
                                                             .ghost()
                                                             .small()
-                                                            .icon_only()
                                                             .tooltip(tip(
                                                                 &tr0("ui.024"),
                                                                 "cmd-backspace",

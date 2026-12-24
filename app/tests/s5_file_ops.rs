@@ -318,6 +318,44 @@ fn permanent_delete_shortcut_always_confirms_and_skips_trash() {
 }
 
 #[test]
+fn permanent_delete_toast_persists_until_closed() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-permanent-delete-toast");
+    let b_path = fixture.root.join("b.txt");
+    let done = tr0("ui.runtime.114");
+
+    harness.click(Role::Label, "b.txt");
+    wait_for(&mut harness, "b.txt selected", |harness| {
+        harness
+            .app
+            .selected_paths()
+            .iter()
+            .any(|path| path == &b_path.to_string_lossy())
+    });
+    harness.shortcut(Shortcut::parse("cmd-shift-backspace").unwrap());
+    wait_for(&mut harness, "permanent delete confirm", |harness| {
+        harness.app.dialog_is_open() && harness.find(Role::Button, &tr0("ui.358")).is_some()
+    });
+    harness.click(Role::Button, &tr0("ui.358"));
+    wait_for(&mut harness, "b.txt deleted permanently", |harness| {
+        !b_path.exists() && harness.find(Role::Status, &done).is_some()
+    });
+
+    // 永久删除不可撤销，提示必须一直留着等用户确认关闭。
+    harness.advance(Duration::from_secs(20));
+    harness.frame();
+    assert!(
+        harness.find(Role::Status, &done).is_some(),
+        "permanent delete toast should stay until closed"
+    );
+
+    harness.click(Role::Button, "Close");
+    wait_for(&mut harness, "permanent delete toast closed", |harness| {
+        harness.find(Role::Status, &done).is_none()
+    });
+}
+
+#[test]
 fn confirm_before_trash_setting_controls_delete_confirmation() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (fixture, mut harness) = setup("s5-confirm-before-trash");
@@ -418,6 +456,62 @@ fn rename_moves_file_and_selects_new_path() {
                 .selected_paths()
                 .iter()
                 .any(|path| path == &new_path.to_string_lossy())
+    });
+}
+
+#[test]
+fn enter_starts_rename_on_selected_entry() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-enter-rename");
+    let old_path = fixture.root.join("a.txt");
+    let new_path = fixture.root.join("renamed.txt");
+
+    harness.click(Role::Label, "a.txt");
+    wait_for(&mut harness, "a.txt selected", |harness| {
+        harness
+            .app
+            .selected_paths()
+            .iter()
+            .any(|path| path == &old_path.to_string_lossy())
+    });
+    // 回车应该进入重命名，而不是打开文件。
+    harness.key(Key::Enter);
+    wait_for(&mut harness, "rename dialog from enter", |harness| {
+        harness.app.dialog_is_open()
+    });
+    harness.frame();
+    harness.type_text("renamed");
+    harness.key(Key::Enter);
+    wait_for(&mut harness, "renamed by enter", |_| {
+        !old_path.exists() && new_path.exists()
+    });
+}
+
+#[test]
+fn multi_selection_rename_appends_numbers() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (fixture, mut harness) = setup("s5-multi-rename");
+    let first = fixture.root.join("photo(1).txt");
+    let second = fixture.root.join("photo(2).txt");
+
+    harness.click(Role::Label, "a.txt");
+    harness.frame();
+    harness.hold_command(true);
+    harness.click(Role::Label, "b.txt");
+    harness.hold_command(false);
+    harness.frame();
+    assert_eq!(harness.app.selected_paths().len(), 2);
+
+    // 多选后回车：输入一个名称，每个文件自动追加 (1)、(2) 编号。
+    harness.key(Key::Enter);
+    wait_for(&mut harness, "multi rename dialog", |harness| {
+        harness.app.dialog_is_open()
+    });
+    harness.frame();
+    harness.type_text("photo");
+    harness.key(Key::Enter);
+    wait_for(&mut harness, "numbered files created", |_| {
+        first.exists() && second.exists()
     });
 }
 

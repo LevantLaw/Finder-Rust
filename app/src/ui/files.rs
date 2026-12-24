@@ -8,6 +8,7 @@ impl FinderApp {
             undo,
             danger,
             destructive: false,
+            persistent: false,
             category: crate::logic::notify::ToastCategory::Other,
         });
     }
@@ -27,6 +28,20 @@ impl FinderApp {
             undo,
             danger: false,
             destructive: destructive && undo,
+            persistent: false,
+            category: crate::logic::notify::ToastCategory::FileOp,
+        });
+    }
+
+    /// 永久删除的提示：不可撤销，常驻到用户手动关闭。
+    pub(super) fn push_permanent_delete_toast(&mut self, text: String, key: String) {
+        self.pending_toasts.push(PendingToast {
+            text,
+            key,
+            undo: false,
+            danger: true,
+            destructive: false,
+            persistent: true,
             category: crate::logic::notify::ToastCategory::FileOp,
         });
     }
@@ -39,6 +54,7 @@ impl FinderApp {
             undo: false,
             danger: false,
             destructive: false,
+            persistent: false,
             category: crate::logic::notify::ToastCategory::CopyPath,
         });
     }
@@ -374,17 +390,6 @@ impl FinderApp {
             });
     }
 
-    /// 当前窗格里唯一选中的条目（路径、是否目录）；没选中或选中多项返回 None。
-    pub(super) fn primary_selection(&self, pool: usize) -> Option<(String, bool)> {
-        let pane = &self.window.panes[pool];
-        if pane.selected_paths.len() != 1 {
-            return None;
-        }
-        let path = pane.selected_paths.iter().next()?.clone();
-        let is_dir = pane.find_entry(&path).is_some_and(|entry| entry.is_dir());
-        Some((path, is_dir))
-    }
-
     pub(super) fn selected_in_order(&self, pool: usize) -> Vec<String> {
         let pane = &self.window.panes[pool];
         let ordered: Vec<String> = pane
@@ -466,23 +471,78 @@ impl FinderApp {
     }
 
     pub(super) fn open_rename(&mut self, pool: usize, path: Option<String>) {
-        let path = match path {
-            Some(path) => path,
-            None => {
-                let selected = self.selected_in_order(pool);
-                if selected.len() != 1 {
-                    return;
-                }
-                selected[0].clone()
-            }
+        let paths = match path {
+            Some(path) => vec![path],
+            None => self.selected_in_order(pool),
+        };
+        let Some(first) = paths.first() else {
+            return;
         };
         let name = self.window.panes[pool]
-            .find_entry(&path)
+            .find_entry(first)
             .map(|entry| entry.logic.name.clone())
-            .unwrap_or_else(|| trash::entry_display_name(&path));
-        self.set_dialog(ActiveDialog::Rename { path }, None);
+            .unwrap_or_else(|| trash::entry_display_name(first));
+        self.set_dialog(ActiveDialog::Rename { pool, paths }, None);
         self.input_buffers.rename = name;
         self.input_buffers.focus_pending = true;
+    }
+
+    /// 多选重命名时单个条目的新名称：保留扩展名，名称后追加 `(n)`。
+    pub(super) fn multi_rename_name(
+        base: &str,
+        original: &str,
+        is_dir: bool,
+        index: usize,
+    ) -> String {
+        let ext = if is_dir {
+            ""
+        } else {
+            match original.rfind('.') {
+                Some(dot) if dot > 0 => &original[dot..],
+                _ => "",
+            }
+        };
+        format!("{base}({index}){ext}")
+    }
+
+    /// 多选重命名的提交请求：每项保留各自扩展名，名称后追加 `(1)`、`(2)` 等编号。
+    pub(super) fn multi_rename_request(
+        &self,
+        pool: usize,
+        paths: &[String],
+        base: &str,
+    ) -> Option<BatchRenameRequest> {
+        let pane = &self.window.panes[pool];
+        let entries: Vec<FileEntry> = paths
+            .iter()
+            .filter_map(|path| pane.find_entry(path))
+            .map(entry_from_view)
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let mut manual_names = HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let name = Self::multi_rename_name(
+                base,
+                &entry.name,
+                entry.kind == contracts::EntryKind::Directory,
+                index + 1,
+            );
+            manual_names.insert(entry.path.clone(), name);
+        }
+        let captured_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        Some(crate::batch_rename_ui::build_request(
+            &entries,
+            &[],
+            &br::default_options(),
+            &[],
+            &manual_names,
+            captured_at,
+        ))
     }
 
     /// 复制、剪切、粘贴、新建、重命名、删除等动作的唯一入口。
@@ -559,6 +619,11 @@ impl FinderApp {
             FileAction::Undo => {
                 self.spawn_op(OpKind::UndoLast, |services| {
                     services.undo_last_operation().map(|_| OpReport::default())
+                });
+            }
+            FileAction::Redo => {
+                self.spawn_op(OpKind::RedoLast, |services| {
+                    services.redo_last_operation().map(|_| OpReport::default())
                 });
             }
             FileAction::BatchRename => self.open_batch_rename(pool),

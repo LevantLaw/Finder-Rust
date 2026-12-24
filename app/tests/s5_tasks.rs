@@ -223,6 +223,12 @@ fn move_task_undo_with_cmd_z_restores_file() {
     wait_for_poll(&mut harness, "move undone with cmd-z", |_harness| {
         source.is_file() && !moved.exists()
     });
+
+    // 撤销之后按 Command+Shift+Z 重做，文件应再次移回目标目录。
+    harness.shortcut(Shortcut::parse("cmd-shift-z").unwrap());
+    wait_for_poll(&mut harness, "move redone with cmd-shift-z", |_harness| {
+        moved.is_file() && !source.exists()
+    });
 }
 
 #[test]
@@ -508,10 +514,13 @@ fn status_names(harness: &Harness<FinderApp>) -> Vec<String> {
 }
 
 #[test]
-fn destructive_move_undo_toast_persists_until_dismissed() {
+fn move_undo_toast_uses_configured_duration() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (fixture, mut harness) = setup_with_files("s5-toast-persist");
+    let (fixture, mut harness) = setup_with_files("s5-toast-move-duration");
     let moved = fixture.root.join("dest").join("b.txt");
+    // 把可撤销提示的显示时长设成 6 秒。
+    harness.app.debug_set_setting("toast_duration", "6");
+    harness.frame();
 
     select(&mut harness, "b.txt", &fixture.root);
     harness.app.apply_file_action(0, FileAction::Cut);
@@ -524,18 +533,25 @@ fn destructive_move_undo_toast_persists_until_dismissed() {
     wait_for(&mut harness, "move undo toast", |harness| {
         harness.find(Role::Button, &undo).is_some()
     });
-    // 危险操作提示常驻：越过普通的 8 秒仍有撤销按钮。
-    harness.advance(Duration::from_secs(12));
+    // 移动（剪切粘贴）可以撤销，按设置里的时长显示，不常驻。
+    harness.advance(Duration::from_secs(2));
     harness.frame();
     assert!(
         harness.find(Role::Button, &undo).is_some(),
-        "destructive undo toast should stay past 8s: {:?}",
+        "undo toast should still be visible before its duration: {:?}",
+        status_names(&harness)
+    );
+    harness.advance(Duration::from_secs(6));
+    harness.frame();
+    assert!(
+        harness.find(Role::Button, &undo).is_none(),
+        "undo toast should close after its duration: {:?}",
         status_names(&harness)
     );
 }
 
 #[test]
-fn normal_copy_undo_toast_expires_after_eight_seconds() {
+fn normal_copy_undo_toast_expires_after_configured_duration() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (fixture, mut harness) = setup_with_files("s5-toast-expire");
     let target = fixture.root.join("dest").join("a.txt");
@@ -551,7 +567,7 @@ fn normal_copy_undo_toast_expires_after_eight_seconds() {
     wait_for(&mut harness, "copy undo toast", |harness| {
         harness.find(Role::Button, &undo).is_some()
     });
-    // 普通可撤销提示 8 秒后自动关闭。
+    // 普通可撤销提示按默认的 4 秒自动关闭。
     harness.advance(Duration::from_secs(10));
     harness.frame();
     assert!(

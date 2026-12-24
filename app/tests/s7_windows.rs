@@ -122,7 +122,8 @@ fn main_window_close_hides_and_reopen_shows() {
     assert!(!harness.app.close_requested(Window::MAIN));
     assert!(harness.app.close_requested(Window::named(("main", 9))));
     assert_eq!(harness.app.active_window(), Window::MAIN);
-    // 退出应用（Cmd+Q / 菜单）不受「关闭即隐藏」影响。
+    // 退出应用（Cmd+Q / 菜单）默认先弹确认框：第一次拒绝，确认框已显示时再按一次才放行。
+    assert!(!harness.app.quit_requested(&[Window::MAIN]));
     assert!(harness.app.quit_requested(&[Window::MAIN]));
 
     let actions = harness.app.debug_update_actions(false, &[Window::MAIN]);
@@ -142,6 +143,38 @@ fn main_window_close_hides_and_reopen_shows() {
     let actions = harness.app.debug_update_actions(false, &[]);
     assert!(actions.quit);
     assert_eq!(actions.show, None);
+}
+
+#[test]
+fn quit_asks_for_confirmation_and_confirms() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("quit-confirm");
+
+    // 第一次退出请求被拒绝并弹出确认框。
+    assert!(!harness.app.quit_requested(&[Window::MAIN]));
+    wait_for(&mut harness, "quit confirm dialog", |harness| {
+        harness
+            .find(Role::Button, &tr0("dialog.quit-confirm"))
+            .is_some()
+    });
+
+    // 取消：确认框关闭，不退出。
+    harness.click(Role::Button, &tr0("dialog.cancel"));
+    harness.frame();
+    assert!(!harness.output().quit);
+    assert!(harness
+        .find(Role::Button, &tr0("dialog.quit-confirm"))
+        .is_none());
+
+    // 再次请求退出，点确认后真正退出。
+    assert!(!harness.app.quit_requested(&[Window::MAIN]));
+    wait_for(&mut harness, "quit confirm dialog again", |harness| {
+        harness
+            .find(Role::Button, &tr0("dialog.quit-confirm"))
+            .is_some()
+    });
+    let out = harness.click(Role::Button, &tr0("dialog.quit-confirm"));
+    assert!(out.quit, "confirming quit should request app exit");
 }
 
 #[test]

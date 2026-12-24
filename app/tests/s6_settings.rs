@@ -243,6 +243,43 @@ fn appearance_font_size_applies_immediately() {
 }
 
 #[test]
+fn display_show_file_size_toggle_and_shared_icon_font_size() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (_fixture, mut harness) = setup("s6c-size-toggle");
+    open_settings(&mut harness);
+    open_page(&mut harness, "p2.page.display");
+
+    // 「图标下方显示文件大小」默认关闭，打开后写入设置。
+    let toggle = tr0("settings.show-icon-file-size");
+    assert!(scroll_to(&mut harness, Role::Switch, &toggle));
+    assert!(!harness.app.show_icon_file_size());
+    harness.click(Role::Switch, &toggle);
+    wait_for(&mut harness, "show file size written", |harness| {
+        harness.app.setting_value("show_icon_file_size").as_deref() == Some("true")
+    });
+    harness.frame();
+    assert!(harness.app.show_icon_file_size());
+
+    // 图标字号和图标下方的文件大小共用一个设置：外观页只有「图标字号」一行，默认 10。
+    open_page(&mut harness, "settings.appearance");
+    let label = tr0("settings.font-icon-size");
+    assert!(scroll_to(&mut harness, Role::SpinButton, &label));
+    assert_eq!(harness.app.icon_label_size(), 10);
+    assert!(harness
+        .find(Role::SpinButton, "settings.font-annotation-size")
+        .is_none());
+    let input = harness.get(Role::SpinButton, &label).center();
+    harness.click_at(input);
+    harness.key(Key::SelectAll);
+    harness.type_text("14");
+    harness.frame();
+    assert_eq!(harness.app.icon_label_size(), 14);
+    wait_for(&mut harness, "icon label size written", |harness| {
+        harness.app.setting_value("icon_label_size_px").as_deref() == Some("14")
+    });
+}
+
+#[test]
 fn appearance_pane_font_size_is_separate_from_ui() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let (_fixture, mut harness) = setup("s6c-panel-font");

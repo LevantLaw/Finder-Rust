@@ -20,6 +20,8 @@ pub struct RenameManager {
     settings: Arc<dyn SettingsStore>,
     last_undo: Mutex<Vec<OpPair>>,
     last_undo_at: Mutex<Option<i64>>,
+    /// 上一次撤销的配对，供重做时按原方向重新应用。
+    last_redo: Mutex<Vec<OpPair>>,
 }
 
 impl RenameManager {
@@ -28,6 +30,7 @@ impl RenameManager {
             settings,
             last_undo: Mutex::new(Vec::new()),
             last_undo_at: Mutex::new(None),
+            last_redo: Mutex::new(Vec::new()),
         }
     }
 }
@@ -97,6 +100,10 @@ impl BatchRenameService for RenameManager {
         if let Ok(mut guard) = self.last_undo.lock() {
             *guard = report.pairs.clone();
         }
+        // 新的重命名会让之前撤销留下的重做记录失效。
+        if let Ok(mut guard) = self.last_redo.lock() {
+            guard.clear();
+        }
         if !report.pairs.is_empty() {
             if let Ok(mut at) = self.last_undo_at.lock() {
                 *at = Some(chrono::Utc::now().timestamp_millis());
@@ -157,6 +164,71 @@ impl BatchRenameService for RenameManager {
                         message: err.to_string(),
                     });
                 }
+            }
+        }
+        if let Ok(mut guard) = self.last_redo.lock() {
+            *guard = report.pairs.clone();
+        }
+        Ok(report)
+    }
+
+    fn redo(&self) -> Result<OpReport, AppError> {
+        let pairs = self
+            .last_redo
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if pairs.is_empty() {
+            return Err(AppError::new(ErrorCode::NotFound, "没有可重做的批量重命名"));
+        }
+        let mut report = OpReport::default();
+        // 两阶段重做：与 execute 相同，先移到临时名再改回目标名。
+        let mut staged: Vec<(PathBuf, OpPair)> = Vec::new();
+        for (index, pair) in pairs.into_iter().enumerate() {
+            let current = PathBuf::from(&pair.source);
+            let parent = current.parent().unwrap_or_else(|| Path::new("."));
+            let temp = parent.join(format!(
+                ".finder-rust-redo-{}-{index}.tmp",
+                std::process::id()
+            ));
+            match fs::rename(&current, &temp) {
+                Ok(()) => staged.push((temp, pair)),
+                Err(err) => report.failures.push(OpFailure {
+                    path: pair.source.clone(),
+                    message: err.to_string(),
+                }),
+            }
+        }
+        for (temp, pair) in staged {
+            let target = PathBuf::from(&pair.target);
+            if target.symlink_metadata().is_ok() {
+                let _ = fs::rename(&temp, &pair.source);
+                report.failures.push(OpFailure {
+                    path: pair.source.clone(),
+                    message: format!("目标已存在: {}", pair.target),
+                });
+                continue;
+            }
+            match fs::rename(&temp, &target) {
+                Ok(()) => {
+                    report.completed.push(pair.target.clone());
+                    report.pairs.push(pair);
+                }
+                Err(err) => {
+                    let _ = fs::rename(&temp, &pair.source);
+                    report.failures.push(OpFailure {
+                        path: pair.source.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+        if let Ok(mut guard) = self.last_undo.lock() {
+            *guard = report.pairs.clone();
+        }
+        if !report.pairs.is_empty() {
+            if let Ok(mut at) = self.last_undo_at.lock() {
+                *at = Some(chrono::Utc::now().timestamp_millis());
             }
         }
         Ok(report)

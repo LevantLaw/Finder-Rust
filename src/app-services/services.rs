@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use contracts::{
     AppError, BatchRenamePlan, BatchRenamePreset, BatchRenameRequest, BridgeStatus, ConflictAction,
@@ -73,6 +73,8 @@ pub struct FinderServices {
     pub thumbnails: Arc<ThumbnailService>,
     settings_version: AtomicU64,
     degraded_storages: Vec<StorageDegradation>,
+    /// 最近被撤销的操作栈（`task:<id>` 或 `batch-rename`），按撤销顺序记录，供重做时弹出。
+    undo_history: Mutex<Vec<String>>,
 }
 
 impl FinderServices {
@@ -216,6 +218,7 @@ impl FinderServices {
             thumbnails: Arc::new(ThumbnailService::new()),
             settings_version: AtomicU64::new(0),
             degraded_storages,
+            undo_history: Mutex::new(Vec::new()),
         }
     }
 
@@ -629,6 +632,7 @@ impl FinderServices {
         dest_dir: Option<String>,
         conflict: ConflictAction,
     ) -> Result<String, AppError> {
+        self.clear_undo_history();
         self.tasks.enqueue(kind, sources, dest_dir, conflict)
     }
 
@@ -640,6 +644,7 @@ impl FinderServices {
         conflict: ConflictAction,
         conflicts: Vec<TaskConflictOverride>,
     ) -> Result<String, AppError> {
+        self.clear_undo_history();
         self.tasks
             .enqueue_with_conflicts(kind, sources, dest_dir, conflict, conflicts)
     }
@@ -689,7 +694,9 @@ impl FinderServices {
         if !should_prefer_rename(task.as_ref(), rename_at) {
             if let Some(item) = task {
                 self.tasks.undo(&item.id)?;
-                return Ok(Some(format!("task:{}", item.id)));
+                let id = format!("task:{}", item.id);
+                self.push_undo_history(id.clone());
+                return Ok(Some(id));
             }
         }
         match self.rename.undo() {
@@ -697,11 +704,68 @@ impl FinderServices {
                 for pair in report.pairs.iter().rev() {
                     let _ = self.tags.transfer_path(&pair.target, &pair.source, false);
                 }
+                self.push_undo_history("batch-rename".to_string());
                 Ok(Some("batch-rename".to_string()))
             }
             Err(err) if err.code == ErrorCode::NotFound => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// 重做最近一次撤销的文件操作；返回被重做的对象标识，没有可重做内容时返回 `None`。
+    pub fn redo_last_operation(&self) -> Result<Option<String>, AppError> {
+        loop {
+            let Some(entry) = self.pop_undo_history() else {
+                return Ok(None);
+            };
+            if entry == "batch-rename" {
+                match self.redo_batch_rename() {
+                    Ok(report) => {
+                        let _ = report;
+                        return Ok(Some(entry));
+                    }
+                    Err(err) if err.code == ErrorCode::NotFound => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+            if let Some(id) = entry.strip_prefix("task:") {
+                match self.tasks.redo(id) {
+                    Ok(()) => return Ok(Some(entry)),
+                    Err(err) if err.code == ErrorCode::NotFound => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+    }
+
+    pub fn redo_batch_rename(&self) -> Result<OpReport, AppError> {
+        let report = self.rename.redo()?;
+        for pair in &report.pairs {
+            let _ = self.tags.transfer_path(&pair.source, &pair.target, false);
+        }
+        Ok(report)
+    }
+
+    fn push_undo_history(&self, entry: String) {
+        self.undo_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(entry);
+    }
+
+    fn pop_undo_history(&self) -> Option<String> {
+        self.undo_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+    }
+
+    /// 新的文件操作会让之前的重做记录失效。
+    fn clear_undo_history(&self) {
+        self.undo_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     // ---------- PreviewService ----------
@@ -864,6 +928,7 @@ impl FinderServices {
     }
 
     pub fn execute_batch_rename(&self, request: BatchRenameRequest) -> Result<OpReport, AppError> {
+        self.clear_undo_history();
         let report = self.rename.execute(&request)?;
         for pair in &report.pairs {
             let _ = self.tags.transfer_path(&pair.source, &pair.target, false);

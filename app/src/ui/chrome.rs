@@ -66,7 +66,7 @@ impl FinderApp {
         ui.set_action_enabled(Command::Cut, has_selection);
         ui.set_action_enabled(Command::Paste, clipboard_has && !in_trash);
         ui.set_action_enabled(Command::SelectAll, !pane.entries.is_empty());
-        ui.set_action_enabled(Command::Open, single_selection);
+        ui.set_action_enabled(Command::Open, has_selection);
         ui.set_action_enabled(Command::NewFile, !in_trash);
         ui.set_action_enabled(Command::CopyPath, true);
         ui.set_action_enabled(Command::NewFolder, !in_trash);
@@ -75,9 +75,10 @@ impl FinderApp {
         ui.set_action_enabled(Command::ToggleFullscreen, true);
         ui.set_action_enabled(Command::Delete, has_selection);
         ui.set_action_enabled(Command::DeletePermanent, has_selection);
-        ui.set_action_enabled(Command::Rename, single_selection);
+        ui.set_action_enabled(Command::Rename, has_selection);
         ui.set_action_enabled(Command::BatchRename, has_selection);
         ui.set_action_enabled(Command::Undo, true);
+        ui.set_action_enabled(Command::Redo, true);
 
         if ui.action(Command::Back) {
             self.go_back(pool);
@@ -178,9 +179,7 @@ impl FinderApp {
             self.schedule_session_save();
         }
         if ui.action(Command::Open) {
-            if let Some((path, is_dir)) = self.primary_selection(pool) {
-                self.open_entry(pool, path, is_dir);
-            }
+            self.open_selection(pool);
         }
         if ui.action(Command::NewFile) {
             let parent = self.window.panes[pool].path.clone();
@@ -242,6 +241,9 @@ impl FinderApp {
         }
         if ui.action(Command::Undo) {
             self.apply_file_action(pool, FileAction::Undo);
+        }
+        if ui.action(Command::Redo) {
+            self.apply_file_action(pool, FileAction::Redo);
         }
         if ui.action(Command::BatchRename) {
             self.apply_file_action(pool, FileAction::BatchRename);
@@ -311,21 +313,7 @@ impl FinderApp {
         }
         let count_i = count as i32;
         if enter {
-            let target = pane
-                .focus_flat()
-                .or_else(|| pane.anchor_flat())
-                .and_then(|index| {
-                    pane.flat_entry(index)
-                        .map(|entry| (entry.logic.path.clone(), entry.is_dir()))
-                })
-                .or_else(|| {
-                    let path = pane.focus_path.as_deref().or(pane.anchor_path.as_deref())?;
-                    pane.find_entry(path)
-                        .map(|entry| (entry.logic.path.clone(), entry.is_dir()))
-                });
-            if let Some((path, is_dir)) = target {
-                self.open_entry(pool, path, is_dir);
-            }
+            self.apply_file_action(pool, FileAction::Rename(None));
             return;
         }
         let scale = view_scale_at(pane.view_scale_index) as f32;
@@ -1727,6 +1715,35 @@ impl FinderApp {
 }
 
 impl FinderApp {
+    /// 退出应用的确认框：确认后调用 `ui.quit()`，取消或按 Esc 关闭。
+    pub(super) fn render_quit_confirm(&mut self, ui: &mut Ui<'_>) {
+        if !self.quit_confirm_open {
+            return;
+        }
+        const KEY: &str = "finder-quit-confirm";
+        self.modal_open = true;
+        self.window.popup_open = true;
+        if !self.quit_dialog_open {
+            ui.open_dialog(KEY);
+            self.quit_dialog_open = true;
+        }
+        let confirmed = ui
+            .alert_dialog(KEY, tr0("dialog.quit-title"))
+            .description(tr0("dialog.quit-description"))
+            .cancel(tr0("dialog.cancel"))
+            .confirm(tr0("dialog.quit-confirm"))
+            .confirmed();
+        let dismissed = ui.dialog_dismissed(KEY);
+        if confirmed || dismissed {
+            ui.close_dialog(KEY);
+            self.quit_confirm_open = false;
+            self.quit_dialog_open = false;
+        }
+        if confirmed {
+            ui.quit();
+        }
+    }
+
     pub(super) fn render_dialogs(&mut self, ui: &mut Ui<'_>) {
         if self.home.script_dialog_path.is_some() {
             self.render_script_dialog(ui);
@@ -1809,17 +1826,27 @@ impl FinderApp {
                     self.dialog_op = Some(op_id);
                 }
             }
-            ActiveDialog::Rename { path } => {
+            ActiveDialog::Rename { pool, paths } => {
+                let multi = paths.len() > 1;
+                let title = if multi {
+                    tr("ui.349", &[paths.len().to_string()])
+                } else {
+                    tr0("ui.325")
+                };
                 let mut submit = false;
                 let mut cancel = false;
-                ui.dialog(key).title(tr0("ui.325")).children(|ui| {
+                ui.dialog(key).title(title).children(|ui| {
                     let resp = ui
                         .text_input(&mut self.input_buffers.rename)
                         .autofocus()
                         .response();
                     if self.input_buffers.focus_pending {
                         ui.focus(&resp);
-                        let len = stem_len(&self.input_buffers.rename);
+                        let len = if multi {
+                            self.input_buffers.rename.len()
+                        } else {
+                            stem_len(&self.input_buffers.rename)
+                        };
                         ui.select_text(&resp, 0..len);
                         if resp.focused() {
                             self.input_buffers.focus_pending = false;
@@ -1853,13 +1880,47 @@ impl FinderApp {
                         return;
                     }
                     self.input_buffers.error = None;
-                    let op_id = self.spawn_op(OpKind::Rename, move |services| {
-                        services.rename_entry(path, new_name).map(|path| OpReport {
-                            completed: vec![path],
-                            ..OpReport::default()
-                        })
-                    });
-                    self.dialog_op = Some(op_id);
+                    if multi {
+                        let Some(request) = self.multi_rename_request(pool, &paths, &new_name)
+                        else {
+                            self.close_dialog_state();
+                            ui.close_dialog(key);
+                            return;
+                        };
+                        let op_id = self.spawn_op(OpKind::Rename, move |services| {
+                            let plan = services.preview_batch_rename(request.clone())?;
+                            if !plan.can_execute {
+                                let reason = plan
+                                    .items
+                                    .iter()
+                                    .find(|item| item.has_error || item.has_conflict)
+                                    .map(|item| item.error_reason.clone())
+                                    .filter(|reason| !reason.is_empty())
+                                    .unwrap_or_else(|| tr0("batchRename.error"));
+                                return Err(AppError::new(ErrorCode::InvalidPath, reason));
+                            }
+                            let mut report = services.execute_batch_rename(request)?;
+                            report.completed = report
+                                .pairs
+                                .iter()
+                                .map(|pair| pair.target.clone())
+                                .collect();
+                            Ok(report)
+                        });
+                        self.dialog_op = Some(op_id);
+                    } else {
+                        let Some(path) = paths.first().cloned() else {
+                            self.close_dialog_state();
+                            return;
+                        };
+                        let op_id = self.spawn_op(OpKind::Rename, move |services| {
+                            services.rename_entry(path, new_name).map(|path| OpReport {
+                                completed: vec![path],
+                                ..OpReport::default()
+                            })
+                        });
+                        self.dialog_op = Some(op_id);
+                    }
                 }
             }
             ActiveDialog::Confirm {

@@ -238,7 +238,13 @@ impl FinderApp {
                                         destructive,
                                     );
                                 }
-                                OpKind::UndoLast => {
+                                OpKind::Delete => {
+                                    self.push_permanent_delete_toast(
+                                        tr0("ui.runtime.114"),
+                                        format!("op-{op_id}"),
+                                    );
+                                }
+                                OpKind::UndoLast | OpKind::RedoLast => {
                                     self.next_poll_at = Some(Duration::ZERO);
                                 }
                                 OpKind::Tags | OpKind::Rating => {

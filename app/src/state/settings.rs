@@ -118,6 +118,8 @@ impl SettingsPage {
 pub struct GeneralData {
     pub language: String,
     pub hide_status_bar_icon: bool,
+    /// 退出应用前是否弹出确认对话框。
+    pub confirm_before_quit: bool,
     pub photo_location: bool,
     pub manager_is_default: bool,
     pub manager_message: String,
@@ -143,6 +145,7 @@ impl Default for GeneralData {
         Self {
             language: "system".into(),
             hide_status_bar_icon: true,
+            confirm_before_quit: true,
             photo_location: false,
             manager_is_default: false,
             manager_message: String::new(),
@@ -153,7 +156,7 @@ impl Default for GeneralData {
             busy: false,
             confirm_photo: false,
             permissions: Vec::new(),
-            notify_duration: "follow".into(),
+            notify_duration: "4".into(),
             notify_file_ops: true,
             notify_copy_path: true,
             notify_other: true,
@@ -200,6 +203,8 @@ pub struct DisplayData {
     pub pane_layout: String,
     pub show_toolbar_tags: bool,
     pub folder_photo_covers: bool,
+    /// 是否在图标下方展示文件大小。
+    pub show_icon_file_size: bool,
     pub thumbnails: crate::logic::thumbnail::ThumbnailSettings,
 }
 
@@ -218,6 +223,7 @@ impl Default for DisplayData {
             pane_layout: "Single".into(),
             show_toolbar_tags: true,
             folder_photo_covers: false,
+            show_icon_file_size: false,
             thumbnails: crate::logic::thumbnail::ThumbnailSettings::default(),
         }
     }
@@ -415,9 +421,10 @@ impl SettingsPageData {
             SettingsPage::General => SettingsPageData::General(GeneralData {
                 language: read("app_language").unwrap_or_else(|| "system".into()),
                 hide_status_bar_icon: bool_of(read("app.hide_status_bar_icon").as_deref(), true),
+                confirm_before_quit: bool_of(read("confirm_before_quit").as_deref(), true),
                 notify_duration: read("toast_duration")
-                    .filter(|v| matches!(v.as_str(), "follow" | "3" | "4" | "6" | "8"))
-                    .unwrap_or_else(|| "follow".into()),
+                    .filter(|v| matches!(v.as_str(), "3" | "4" | "6" | "8"))
+                    .unwrap_or_else(|| "4".into()),
                 notify_file_ops: bool_of(read("toast_file_ops").as_deref(), true),
                 notify_copy_path: bool_of(read("toast_copy_path").as_deref(), true),
                 notify_other: bool_of(read("toast_other").as_deref(), true),
@@ -498,6 +505,7 @@ impl SettingsPageData {
                         .unwrap_or_else(|| "Single".into()),
                     show_toolbar_tags: bool_of(read("show_toolbar_tags").as_deref(), true),
                     folder_photo_covers: bool_of(read("folder_photo_covers").as_deref(), false),
+                    show_icon_file_size: bool_of(read("show_icon_file_size").as_deref(), false),
                     thumbnails,
                 })
             }
@@ -571,6 +579,7 @@ impl SettingsPageData {
             SettingsPageData::General(d) => match key {
                 "app_language" => d.language = value.to_owned(),
                 "app.hide_status_bar_icon" => d.hide_status_bar_icon = b,
+                "confirm_before_quit" => d.confirm_before_quit = b,
                 "privacy.photo-location-network" => d.photo_location = b,
                 "toast_duration" => d.notify_duration = value.to_owned(),
                 "toast_file_ops" => d.notify_file_ops = b,
@@ -614,6 +623,7 @@ impl SettingsPageData {
                 "DefaultPaneLayout" => d.pane_layout = value.to_owned(),
                 "show_toolbar_tags" => d.show_toolbar_tags = b,
                 "folder_photo_covers" => d.folder_photo_covers = b,
+                "show_icon_file_size" => d.show_icon_file_size = b,
                 other => match crate::logic::thumbnail::ThumbnailSettingKey::parse(other) {
                     Some(tk) => d.thumbnails.set(tk, b),
                     None => return false,

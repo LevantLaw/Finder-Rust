@@ -357,6 +357,13 @@ pub const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         editable: true,
     },
     ShortcutDefinition {
+        id: "file.redo",
+        label: "重做文件操作",
+        group: "文件操作",
+        default_binding: "cmd+shift+z",
+        editable: true,
+    },
+    ShortcutDefinition {
         id: "view.preview",
         label: "切换预览面板",
         group: "文件操作",

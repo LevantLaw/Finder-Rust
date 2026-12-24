@@ -123,12 +123,6 @@ pub fn read_font_sizes(store: &dyn SettingsStore) -> FontSizes {
         legacy_pt.as_deref(),
         legacy_preset.as_deref(),
     );
-    let icon_label = resolve_icon_label_size(
-        read(FONT_ICON_LABEL_SIZE_KEY).as_deref(),
-        tier.as_deref(),
-        legacy_pt.as_deref(),
-        legacy_preset.as_deref(),
-    );
     FontSizes {
         ui,
         pane: resolve_pane_font_size(
@@ -137,7 +131,12 @@ pub fn read_font_sizes(store: &dyn SettingsStore) -> FontSizes {
             legacy_pt.as_deref(),
             legacy_preset.as_deref(),
         ),
-        icon_label,
+        icon_label: resolve_icon_label_size(
+            read(FONT_ICON_LABEL_SIZE_KEY).as_deref(),
+            tier.as_deref(),
+            legacy_pt.as_deref(),
+            legacy_preset.as_deref(),
+        ),
     }
 }
 
@@ -348,7 +347,7 @@ mod tests {
             FontSizes {
                 ui: 13,
                 pane: 13,
-                icon_label: 11,
+                icon_label: 10,
             }
         );
         let custom = FakeSettings(HashMap::from([

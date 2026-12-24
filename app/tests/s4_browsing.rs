@@ -381,8 +381,7 @@ fn empty_single_row_and_tiny_window() {
         harness.find(Role::Label, "solo.txt").is_some()
     });
 
-    harness.click(Role::Label, "empty");
-    harness.key(Key::Enter);
+    harness.double_click(Role::Label, "empty");
     wait_for(&mut harness, "empty folder message", |harness| {
         harness.find(Role::Label, "This folder is empty").is_some()
     });
@@ -492,8 +491,9 @@ fn keyboard_selection_and_status() {
     harness.frame();
     assert_eq!(harness.app.selected_paths(), vec![subdir.clone()]);
 
-    // 回车打开选中的目录
-    harness.key(Key::Enter);
+    // ⌘O 打开选中的目录（回车现在是重命名）
+    harness.ctx.set_keymap(build_keymap());
+    harness.shortcut(Shortcut::parse("cmd-o").unwrap());
     wait_for(&mut harness, "enter subdir", |harness| {
         harness.app.current_path() == fixture.root.join("subdir").to_string_lossy()
             && harness.find(Role::Label, "child.txt").is_some()
@@ -947,6 +947,7 @@ impl App for ListProbe {
             thumbnail_settings: &settings,
             device_pixel_ratio: 1.0,
             icon_label_size: 12.0,
+            show_icon_file_size: false,
         };
         views::render(ui, &mut self.pane, &mut ctx);
     }
@@ -1111,8 +1112,9 @@ fn tree_child_click_selects_and_enter_navigates() {
     harness.frame();
     assert_eq!(harness.app.selected_paths(), vec![child.clone()]);
 
-    // 回车进入子目录。
-    harness.key(Key::Enter);
+    // ⌘O 进入子目录（回车现在是重命名）。
+    harness.ctx.set_keymap(build_keymap());
+    harness.shortcut(Shortcut::parse("cmd-o").unwrap());
     wait_for(&mut harness, "enter nested", |harness| {
         harness.app.current_path() == child && harness.find(Role::Label, "a.txt").is_none()
     });
@@ -1847,6 +1849,7 @@ impl App for AppIconProbe {
             thumbnail_settings: &settings,
             device_pixel_ratio: 1.0,
             icon_label_size: 12.0,
+            show_icon_file_size: false,
         };
         views::render(ui, &mut self.pane, &mut ctx);
     }

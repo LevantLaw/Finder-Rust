@@ -1,6 +1,6 @@
 //! 通知（toast）的显示设置：时长与类目开关。
 //!
-//! 设置键为 `toast_duration`（`follow` 或秒数）与 `toast_file_ops` /
+//! 设置键为 `toast_duration`（秒数）与 `toast_file_ops` /
 //! `toast_copy_path` / `toast_other`。解析是纯函数，读库在调用方完成。
 
 use std::time::Duration;
@@ -23,8 +23,8 @@ pub enum ToastCategory {
 /// 解析后的通知设置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToastSettings {
-    /// `None` 表示跟随动作（普通 4 秒、带动作 8 秒）。
-    pub duration: Option<Duration>,
+    /// 所有可撤销提示的显示时长；永久删除的常驻提示不受它影响。
+    pub duration: Duration,
     pub file_ops: bool,
     pub copy_path: bool,
     pub other: bool,
@@ -33,7 +33,7 @@ pub struct ToastSettings {
 impl Default for ToastSettings {
     fn default() -> Self {
         Self {
-            duration: None,
+            duration: Duration::from_secs(4),
             file_ops: true,
             copy_path: true,
             other: true,
@@ -80,13 +80,13 @@ pub fn apply_settings(
 ) -> ToastSettings {
     ToastSettings {
         duration: match duration.map(str::trim) {
-            Some("follow") | None => None,
             Some(text) => text
                 .parse::<u64>()
                 .ok()
                 .filter(|secs| (1..=15).contains(secs))
                 .map(Duration::from_secs)
-                .or(settings.duration),
+                .unwrap_or(settings.duration),
+            None => settings.duration,
         },
         file_ops: parse_bool_setting(file_ops, settings.file_ops),
         copy_path: parse_bool_setting(copy_path, settings.copy_path),
@@ -101,12 +101,21 @@ mod tests {
     #[test]
     fn parses_duration_and_categories() {
         let defaults = ToastSettings::default();
-        let follow = apply_settings(&defaults, Some("follow"), None, None, None);
-        assert_eq!(follow.duration, None);
-        let four = apply_settings(&defaults, Some("4"), None, None, None);
-        assert_eq!(four.duration, Some(Duration::from_secs(4)));
+        assert_eq!(defaults.duration, Duration::from_secs(4));
+        let legacy = apply_settings(&defaults, Some("follow"), None, None, None);
+        assert_eq!(
+            legacy.duration,
+            Duration::from_secs(4),
+            "old value falls back to the default"
+        );
+        let six = apply_settings(&defaults, Some("6"), None, None, None);
+        assert_eq!(six.duration, Duration::from_secs(6));
         let invalid = apply_settings(&defaults, Some("99"), None, None, None);
-        assert_eq!(invalid.duration, None, "out of range stays at the default");
+        assert_eq!(
+            invalid.duration,
+            Duration::from_secs(4),
+            "out of range stays at the default"
+        );
 
         let off = apply_settings(&defaults, None, Some("false"), Some("0"), Some("TRUE"));
         assert!(!off.enabled(ToastCategory::FileOp));
