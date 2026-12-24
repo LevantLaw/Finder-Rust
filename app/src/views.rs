@@ -951,21 +951,30 @@ fn render_grid(
                                                 fonts.measure(font, s)
                                             })
                                         };
-                                        let name_text = ui
-                                            .text(label)
-                                            .text_size(ctx.icon_label_size * scale)
-                                            .line_height(ctx.icon_label_size * scale * 1.3)
-                                            .aria_label(&entry.logic.name);
-                                        let name_text = if cut {
-                                            name_text
-                                                .text_color(theme.foreground.alpha(CUT_OPACITY))
-                                        } else {
-                                            name_text
-                                        };
-                                        name_text
-                                            .line_clamp(2)
+                                        // 名称区固定占两行高度，只占一行的名称也不会让下方的文件大小上下错位。
+                                        ui.column()
                                             .w(label_w)
-                                            .text_align(Align::Center);
+                                            .h(label_line_h * 2.0)
+                                            .items_center()
+                                            .justify_start()
+                                            .children(|ui| {
+                                                let name_text = ui
+                                                    .text(label)
+                                                    .text_size(ctx.icon_label_size * scale)
+                                                    .line_height(ctx.icon_label_size * scale * 1.3)
+                                                    .aria_label(&entry.logic.name);
+                                                let name_text = if cut {
+                                                    name_text.text_color(
+                                                        theme.foreground.alpha(CUT_OPACITY),
+                                                    )
+                                                } else {
+                                                    name_text
+                                                };
+                                                name_text
+                                                    .line_clamp(2)
+                                                    .w(label_w)
+                                                    .text_align(Align::Center);
+                                            });
                                         if ctx.show_icon_file_size && !entry.is_dir() {
                                             // 注释文字用强调色（蓝色），并往上收一点，和名称挨紧。
                                             ui.text(size_text(entry))
