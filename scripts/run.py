@@ -21,6 +21,8 @@ def main(argv=None) -> int:
 
     release_commands.add_parser("package", help="编译桥接程序并用 cargo-packager 生成 Finder-Rust.app 与 DMG")
 
+    release_commands.add_parser("helpers", help="只编译 Swift 桥接程序到 app/resources/bridges")
+
     create = release_commands.add_parser("create-dmg", help="创建 DMG")
     create.add_argument("source")
     create.add_argument("output")
@@ -36,6 +38,9 @@ def main(argv=None) -> int:
             return bundle.build_app(args.debug)
         if args.command == "package":
             return bundle.package_app()
+        if args.command == "helpers":
+            bundle.build_helpers()
+            return 0
         if args.command == "create-dmg":
             return dmg.create_dmg(args.source, args.output)
     if args.group == "testing":
