@@ -143,7 +143,7 @@ cargo run -p finder-desktop
 - Rust 集成测试放在 `src/tests/<crate>/`，并在对应 crate 的 `Cargo.toml` 中添加 `[[test]]` 条目；跨 crate 测试放在 `src/tests/integration/`。
 - 桌面应用的测试放在 `app/tests/`。
 - 界面文案修改 `app/locales/*/app.ftl`，保持四种语言的 key 一致，然后运行 `cargo test -p finder-desktop --test i18n --offline`。
-- 版本号需要同时修改 `Cargo.toml` 与 `scripts/pyproject.toml`，具体说明见 `docs/release.md`。
+- 版本号按 `X.Y.Z` 逐位递进，日常改动只升最后一位 `Z`（如 `2.5.3` → `2.5.4`），不要为小功能把 `Y` 加一或跳到下一个大版本；需要同时修改 `Cargo.toml` 与 `scripts/pyproject.toml`，具体规则和说明见 `docs/release.md`。
 - 快速检查可运行 `python3 scripts/run.py testing run --quick`，它会执行依赖方向检查、版本检查、译文完整性测试和脚本单元测试。
 
 ## 许可证与第三方声明

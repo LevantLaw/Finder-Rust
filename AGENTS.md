@@ -32,7 +32,7 @@ CI（`.github/workflows/ci.yml`）运行的就是这些检查，提交前应全�
 
 ## 硬性约束
 
-- 版本号遵循语义化版本：不兼容变更升 MAJOR，向后兼容的新功能升 MINOR，缺陷修复升 PATCH。升版本时同时修改 `Cargo.toml` 的 `[workspace.package].version` 和 `scripts/pyproject.toml` 的 `[project].version`，`Cargo.lock` 由 Cargo 自动更新，再运行 `node scripts/check-version.mjs` 校验一致。
+- 版本号按 `X.Y.Z` 逐位递进，日常发布只动最后一位：缺陷修复、文案调整、新图标、单个小功能这类向后兼容的改动，一律把 `Z` 加一（例如 `2.5.3` → `2.5.4`），不要为了新功能把 `Y` 加一、更不要从 `2.5` 跳到 `2.6`。只有成规模的大版本（整体架构、一批跨模块的新能力）才升 `Y`，不兼容的接口或数据格式变更才升 `X`。升版本时同时修改 `Cargo.toml` 的 `[workspace.package].version` 和 `scripts/pyproject.toml` 的 `[project].version`，`Cargo.lock` 由 Cargo 自动更新，再运行 `node scripts/check-version.mjs` 校验一致。
 - 每次用户可见的改动都在 `CHANGELOG.md` 的 `[Unreleased]` 下按 Keep a Changelog 分类记录（Added、Changed、Removed、Fixed、Security）。发版时把条目移入新的 `## [x.y.z] - YYYY-MM-DD` 标题，并同步 `docs/release.md` 里的「当前版本」。
 - 依赖方向：`src/contracts` 不依赖任何 workspace crate；除 `app-services` 外，`src/*` 只能依赖 `contracts`，跨 crate 调用只经过 `contracts` 里的 trait。`node scripts/check-deps.mjs` 会检查。
 - 新增或修改界面文案必须同时补齐四种语言，key 保持一致；用 `cargo test -p finder-desktop --test i18n` 验证。
