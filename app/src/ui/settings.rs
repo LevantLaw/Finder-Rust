@@ -539,6 +539,7 @@ impl FinderApp {
                         asset_url: release.asset_url,
                         download_path: None,
                         error: None,
+                        progress: None,
                     };
                 } else {
                     self.settings.update = crate::state::UpdateView {
@@ -598,13 +599,17 @@ impl FinderApp {
         let version = self.settings.update.version.clone();
         self.settings.update.phase = UpdatePhase::Downloading;
         self.settings.update.error = None;
+        self.settings.update.progress = None;
         let op_id = self.next_op();
         self.latest_op.insert(OpSlot::Update, op_id);
         let sink = Arc::clone(&self.shared.sink);
         let _ = thread::Builder::new()
             .name("finder-update-download".into())
             .spawn(move || {
-                let result = crate::updater::download(&url, &version);
+                let progress_sink = Arc::clone(&sink);
+                let result = crate::updater::download(&url, &version, &move |progress| {
+                    progress_sink.send(AppEvent::UpdateProgress { op_id, progress });
+                });
                 sink.send(AppEvent::UpdateDownloaded { op_id, result });
             });
     }

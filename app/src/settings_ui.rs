@@ -202,7 +202,7 @@ pub fn render(
                 }
                 ui.column().w_fill().h_fill().gap(12).children(|ui| {
                     if state.page == SettingsPage::About {
-                        render_about_header(ui, &state.update, &mut actions);
+                        render_about_header(ui, &mut actions);
                     } else {
                         ui.heading(tr0(state.page.title_key()));
                     }
@@ -1716,12 +1716,8 @@ static APP_LOGO: std::sync::LazyLock<Option<cpui::Bitmap>> = std::sync::LazyLock
     cpui::Bitmap::from_png(include_bytes!("../assets/app-icon/128x128.png")).ok()
 });
 
-/// 关于页专属头部：左侧返回按钮，右侧一行结论文字（已是最新 / 发现新版本等）。
-fn render_about_header(
-    ui: &mut Ui<'_>,
-    update: &crate::state::UpdateView,
-    actions: &mut Vec<SettingsAction>,
-) {
+/// 关于页专属头部：左侧返回按钮。
+fn render_about_header(ui: &mut Ui<'_>, actions: &mut Vec<SettingsAction>) {
     ui.row().w_fill().items_center().gap(8).children(|ui| {
         let back_icon = crate::icons::glyph_for(ui, "back", ui.theme().font_size_sm + 2.0);
         if ui
@@ -1733,22 +1729,41 @@ fn render_about_header(
         {
             actions.push(SettingsAction::AboutBack);
         }
-        ui.spacer();
-        ui.text(update_conclusion(update)).text_sm().muted();
     });
 }
 
-/// 更新状态的一句话结论，显示在关于页顶部。
-fn update_conclusion(update: &crate::state::UpdateView) -> String {
+/// 更新状态的一句话说明，显示在版本号下方；检测到新版本时用强调色。
+fn update_conclusion(update: &crate::state::UpdateView) -> (String, bool) {
     use crate::state::UpdatePhase;
     match update.phase {
-        UpdatePhase::Idle => tr0("settings.about.update_idle"),
-        UpdatePhase::Checking => tr0("ui.695"),
-        UpdatePhase::UpToDate => tr0("ui.685"),
-        UpdatePhase::Available => tr("ui.687", std::slice::from_ref(&update.version)),
-        UpdatePhase::Downloading => tr0("ui.682"),
-        UpdatePhase::Downloaded => tr0("settings.update.restart_title"),
-        UpdatePhase::Failed => tr0("settings.update.failed"),
+        UpdatePhase::Idle => (tr0("settings.about.update_idle"), false),
+        UpdatePhase::Checking => (tr0("ui.695"), false),
+        UpdatePhase::UpToDate => (tr0("ui.685"), false),
+        UpdatePhase::Available => (tr("ui.687", std::slice::from_ref(&update.version)), true),
+        UpdatePhase::Downloading => (download_progress_text(update.progress), true),
+        UpdatePhase::Downloaded => (tr0("settings.update.ready_hint"), true),
+        UpdatePhase::Failed => (tr0("settings.update.failed"), false),
+    }
+}
+
+/// 下载中的进度说明：百分比、预计剩余时间；总量未知时只显示已下载大小。
+fn download_progress_text(progress: Option<crate::logic::update::DownloadProgress>) -> String {
+    use crate::logic::update::download_percent;
+    let Some(progress) = progress else {
+        return tr0("settings.update.progress_starting");
+    };
+    let Some(percent) = download_percent(progress.downloaded, progress.total) else {
+        let size = crate::logic::format::format_size(progress.downloaded as f64);
+        return tr("settings.update.progress_size", &[size]);
+    };
+    let percent = percent.to_string();
+    match progress.eta_secs {
+        Some(secs) if secs < 60 => tr("settings.update.progress_eta", &[percent, secs.to_string()]),
+        Some(secs) => tr(
+            "settings.update.progress_eta_minutes",
+            &[percent, secs.div_ceil(60).to_string()],
+        ),
+        None => tr("settings.update.progress", &[percent]),
     }
 }
 
@@ -1797,6 +1812,13 @@ fn render_about(
                 .muted();
                 render_update_control(ui, update, actions);
             });
+            let (conclusion, highlight) = update_conclusion(update);
+            let accent = ui.theme().accent;
+            if highlight {
+                ui.text(conclusion).text_sm().text_color(accent);
+            } else {
+                ui.text(conclusion).text_sm().muted();
+            }
         });
     });
 
@@ -1937,7 +1959,6 @@ fn render_update_control(
         }
         UpdatePhase::Checking => {
             ui.spinner();
-            ui.text(tr0("ui.695")).text_sm().muted();
         }
         UpdatePhase::Available => {
             if ui.button(tr0("ui.696")).small().primary().clicked() {
@@ -1946,7 +1967,6 @@ fn render_update_control(
         }
         UpdatePhase::Downloading => {
             ui.spinner();
-            ui.text(tr0("ui.682")).text_sm().muted();
         }
         UpdatePhase::Downloaded => {
             if ui

@@ -10,7 +10,7 @@
 
 ## Devicon
 
-`app/assets/icons/code-{cs,js,ts,py,java,cpp,rs}.svg` 中的编程语言标记来自 [Devicon](https://github.com/devicons/devicon)，按原图缩放后放入本项目的文件类型卡片。Devicon 以 MIT 协议发布；该许可覆盖图标版权，语言名称与标志的商标权仍归各自权利人所有。
+`app/assets/icons/code-{cs,js,ts,py,java,cpp,rs,html,css,go,swift,kotlin,ruby,php,lua,c}.svg` 中的编程语言标记来自 [Devicon](https://github.com/devicons/devicon)，按原图缩放后放入本项目的文件类型卡片（`code-c.svg` 的标记调整了颜色以与纸页区分；`code-json.svg` 的花括号与 `code-sql.svg` 的数据库圆柱为本项目自绘）。Devicon 以 MIT 协议发布；该许可覆盖图标版权，语言名称与标志的商标权仍归各自权利人所有。
 
 The MIT License (MIT)
 

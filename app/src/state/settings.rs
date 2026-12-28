@@ -750,6 +750,7 @@ pub struct UpdateView {
     pub asset_url: Option<String>,
     pub download_path: Option<String>,
     pub error: Option<String>,
+    pub progress: Option<crate::logic::update::DownloadProgress>,
 }
 
 /// 设置页渲染时记录的待确认对话框。

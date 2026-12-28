@@ -500,6 +500,11 @@ pub enum AppEvent {
         key: String,
         bytes: u64,
     },
+    /// 关于页下载安装包的进度。
+    UpdateProgress {
+        op_id: u64,
+        progress: crate::logic::update::DownloadProgress,
+    },
     /// 关于页下载安装包的结果；`path` 为保存位置。
     UpdateDownloaded {
         op_id: u64,

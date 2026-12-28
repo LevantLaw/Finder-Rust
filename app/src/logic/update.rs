@@ -75,6 +75,31 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
     }
 }
 
+/// 下载进度：已下载字节数、总大小（未知为 `None`）与预计剩余秒数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DownloadProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub eta_secs: Option<u64>,
+}
+
+/// 已下载比例（0–100 的整数）；总大小未知时返回 `None`。
+pub fn download_percent(downloaded: u64, total: Option<u64>) -> Option<u32> {
+    let total = total.filter(|total| *total > 0)?;
+    let percent = (downloaded.min(total) as f64 * 100.0 / total as f64).floor() as u32;
+    Some(percent.min(100))
+}
+
+/// 按平均速度估算剩余秒数；总大小或速度未知（过小）时返回 `None`。
+pub fn estimate_eta(downloaded: u64, total: Option<u64>, bytes_per_sec: f64) -> Option<u64> {
+    let total = total?;
+    if bytes_per_sec <= 0.0 || !bytes_per_sec.is_finite() {
+        return None;
+    }
+    let remaining = total.saturating_sub(downloaded) as f64;
+    Some((remaining / bytes_per_sec).ceil() as u64)
+}
+
 /// 自动检查更新的最短间隔：距上次检查超过 24 小时才再查一次。
 pub const AUTO_CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 
@@ -166,6 +191,20 @@ mod tests {
             {"name": "Finder-Rust_2.3.1_aarch64.dmg", "browser_download_url": "https://example.com/app.dmg"}
         ]
     }"#;
+
+    #[test]
+    fn download_progress_percent_and_eta() {
+        assert_eq!(download_percent(0, Some(100)), Some(0));
+        assert_eq!(download_percent(50, Some(100)), Some(50));
+        assert_eq!(download_percent(120, Some(100)), Some(100));
+        assert_eq!(download_percent(50, None), None);
+        assert_eq!(download_percent(50, Some(0)), None);
+        assert_eq!(estimate_eta(0, Some(1000), 100.0), Some(10));
+        assert_eq!(estimate_eta(500, Some(1000), 300.0), Some(2));
+        assert_eq!(estimate_eta(1000, Some(1000), 100.0), Some(0));
+        assert_eq!(estimate_eta(0, None, 100.0), None);
+        assert_eq!(estimate_eta(0, Some(1000), 0.0), None);
+    }
 
     #[test]
     fn parses_release_with_dmg_asset() {

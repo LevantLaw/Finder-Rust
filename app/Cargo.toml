@@ -18,6 +18,7 @@ base64 = "0.22"
 
 [dev-dependencies]
 cpui-test = { path = "../vendor/cpui/crates/cpui-test" }
+icons.workspace = true
 
 [package.metadata.packager]
 product-name = "Finder-Rust"

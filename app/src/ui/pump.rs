@@ -1640,10 +1640,19 @@ impl FinderApp {
                     }
                     self.apply_update_checked(result);
                 }
+                AppEvent::UpdateProgress { op_id, progress } => {
+                    if self.latest_op.get(&OpSlot::Update).copied() != Some(op_id) {
+                        continue;
+                    }
+                    if self.settings.update.phase == UpdatePhase::Downloading {
+                        self.settings.update.progress = Some(progress);
+                    }
+                }
                 AppEvent::UpdateDownloaded { op_id, result } => {
                     if self.latest_op.get(&OpSlot::Update).copied() != Some(op_id) {
                         continue;
                     }
+                    self.settings.update.progress = None;
                     match result {
                         Ok(path) => {
                             self.settings.update.phase = UpdatePhase::Downloaded;

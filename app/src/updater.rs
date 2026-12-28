@@ -4,11 +4,13 @@
 //! 响应解析与版本比较在 `logic::update`。测试可用环境变量把
 //! `FINDER_RUST_UPDATE_URL` 指向 `file://` 的本地 JSON，不触碰网络。
 
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use contracts::{AppError, ErrorCode};
 
-use crate::logic::update::ReleaseInfo;
+use crate::logic::update::{estimate_eta, DownloadProgress, ReleaseInfo};
 
 /// 默认的更新源：GitHub 仓库最新 release 的 API。
 pub const DEFAULT_UPDATE_URL: &str =
@@ -55,8 +57,36 @@ pub fn fetch_latest() -> Result<ReleaseInfo, AppError> {
         .ok_or_else(|| AppError::new(ErrorCode::Internal, "unexpected update response"))
 }
 
-/// 把安装包下载到临时目录，返回保存路径。
-pub fn download(url: &str, version: &str) -> Result<String, AppError> {
+/// 用 HEAD 请求探测安装包总大小；取不到时返回 `None`。
+fn content_length(url: &str) -> Option<u64> {
+    let output = Command::new("/usr/bin/curl")
+        .args(["-fsSIL", "--connect-timeout", "5", "--max-time", "15"])
+        .arg(url)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+        .next_back()
+}
+
+/// 把安装包下载到临时目录，返回保存路径；下载过程中通过 `on_progress` 回报进度。
+pub fn download(
+    url: &str,
+    version: &str,
+    on_progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<String, AppError> {
     let dir = std::env::temp_dir().join("finder-rust-update");
     std::fs::create_dir_all(&dir)
         .map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
@@ -71,15 +101,48 @@ pub fn download(url: &str, version: &str) -> Result<String, AppError> {
         })
         .collect();
     let path = dir.join(format!("Finder-Rust_{safe_version}.dmg"));
-    let output = Command::new("/usr/bin/curl")
+    let total = content_length(url);
+    let mut child = Command::new("/usr/bin/curl")
         .args(["-fsSL", "--connect-timeout", "5", "--max-time", "600", "-o"])
         .arg(&path)
         .arg(url)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?;
-    if !output.status.success() {
-        return Err(curl_error(&output.stderr, output.status));
+    let started = Instant::now();
+    let mut reported = 0u64;
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| AppError::new(ErrorCode::Io, error.to_string()))?
+        {
+            break status;
+        }
+        let downloaded = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if downloaded != reported {
+            reported = downloaded;
+            let elapsed = started.elapsed().as_secs_f64();
+            let speed = if elapsed > 0.2 {
+                downloaded as f64 / elapsed
+            } else {
+                0.0
+            };
+            on_progress(DownloadProgress {
+                downloaded,
+                total,
+                eta_secs: estimate_eta(downloaded, total, speed),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let mut stderr = Vec::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_end(&mut stderr);
+    }
+    if !status.success() {
+        return Err(curl_error(&stderr, status));
     }
     Ok(path.to_string_lossy().into_owned())
 }

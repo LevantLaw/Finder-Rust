@@ -405,6 +405,17 @@ mod tests {
             "code-java",
             "code-cpp",
             "code-rs",
+            "code-json",
+            "code-html",
+            "code-css",
+            "code-sql",
+            "code-go",
+            "code-swift",
+            "code-kotlin",
+            "code-ruby",
+            "code-php",
+            "code-lua",
+            "code-c",
             "archive",
             "disk-image",
             "font",
@@ -647,5 +658,30 @@ mod tests {
             })
         });
         assert!(corner_changed, "badge should sit in the bottom-left corner");
+    }
+
+    #[test]
+    fn known_keys_and_assets_all_appear_in_icon_gallery() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let gallery =
+            std::fs::read_to_string(root.join("../docs/artifacts/icons.html")).expect("icons.html");
+        for key in ::icons::KNOWN_KEYS {
+            assert!(icon_svg(key).is_some(), "missing svg for key {key}");
+            assert!(
+                gallery.contains(&format!("data-name=\"{key}\"")),
+                "icons.html 缺少 {key}"
+            );
+        }
+        for entry in std::fs::read_dir(root.join("assets/icons")).expect("assets/icons") {
+            let file = entry.expect("entry").file_name();
+            let name = file.to_string_lossy();
+            let Some(name) = name.strip_suffix(".svg") else {
+                continue;
+            };
+            assert!(
+                gallery.contains(&format!("data-name=\"{name}\"")),
+                "icons.html 缺少素材 {name}"
+            );
+        }
     }
 }

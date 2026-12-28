@@ -16,7 +16,7 @@
 
 项目历史上沿用 [Semantic Versioning](https://semver.org/lang/zh-CN/) 的叫法，上面这张表就是它在实际发布中的具体口径。
 
-当前版本为 `2.5.4`。所有对外发布版本都必须同时更新下面两处版本号，并运行 `node scripts/check-version.mjs` 校验一致。
+当前版本为 `2.5.5`。所有对外发布版本都必须同时更新下面两处版本号，并运行 `node scripts/check-version.mjs` 校验一致。
 
 打包配置使用本机证书 `FinderRust Local Signing` 签名；在没有该证书的机器上打包时，需要把 `app/Cargo.toml` 里的 `signing-identity` 改成自己的证书名，或改回 `-` 使用临时签名。
 

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g transform="scale(1.5)"><path d="M4 1h5.5L13 4.5V13.5A1.5 1.5 0 0 1 11.5 15H4.5A1.5 1.5 0 0 1 3 13.5V2.5A1.5 1.5 0 0 1 4.5 1z" fill="#c3cbd8"/><path d="M9 1V4a1 1 0 0 0 1 1h3V4.5L9.5 1z" fill="#818da1"/></g><g transform="translate(7.5 4.2) scale(0.0625)">
+  <defs>
+    <linearGradient id="code-kotlin-a" x1="500.003" x2="-.097" y1="579.106" y2="1079.206" gradientTransform="translate(15.534 -96.774) scale(.1939)" gradientUnits="userSpaceOnUse">
+      <stop offset=".003" stop-color="#e44857"/>
+      <stop offset=".469" stop-color="#c711e1"/>
+      <stop offset="1" stop-color="#7f52ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#code-kotlin-a)" d="M112.484 112.484H15.516V15.516h96.968L64 64Zm0 0"/>
+</g><rect x="6.0" y="14.0" width="12.0" height="6.8" rx="2.2" fill="#7F52FF"/><path fill="#ffffff" d="M8.47 15.4h0.57v0.57h-0.57zM10.75 15.4h0.57v0.57h-0.57zM8.47 15.97h0.57v0.57h-0.57zM10.18 15.97h0.57v0.57h-0.57zM8.47 16.54h0.57v0.57h-0.57zM9.61 16.54h0.57v0.57h-0.57zM8.47 17.11h0.57v0.57h-0.57zM9.04 17.11h0.57v0.57h-0.57zM8.47 17.68h0.57v0.57h-0.57zM9.61 17.68h0.57v0.57h-0.57zM8.47 18.25h0.57v0.57h-0.57zM10.18 18.25h0.57v0.57h-0.57zM8.47 18.82h0.57v0.57h-0.57zM10.75 18.82h0.57v0.57h-0.57zM12.46 15.4h0.57v0.57h-0.57zM13.03 15.4h0.57v0.57h-0.57zM13.6 15.4h0.57v0.57h-0.57zM14.17 15.4h0.57v0.57h-0.57zM14.74 15.4h0.57v0.57h-0.57zM13.6 15.97h0.57v0.57h-0.57zM13.6 16.54h0.57v0.57h-0.57zM13.6 17.11h0.57v0.57h-0.57zM13.6 17.68h0.57v0.57h-0.57zM13.6 18.25h0.57v0.57h-0.57zM13.6 18.82h0.57v0.57h-0.57z"/></svg>
