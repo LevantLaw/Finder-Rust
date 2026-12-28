@@ -419,10 +419,12 @@ impl FinderApp {
                                                 };
                                                 ui.row()
                                                     .w_fill()
-                                                    .gap(2)
-                                                    .px(4)
-                                                    .pt(2)
-                                                    .pb(2)
+                                                    .h(36)
+                                                    .px(8)
+                                                    .rounded(theme.radius_sm)
+                                                    .bg(theme.muted.alpha(0.35))
+                                                    .items_center()
+                                                    .justify_between()
                                                     .children(|ui| {
                                                         let ic_rename = glyph_for_color(
                                                             ui,
@@ -434,7 +436,7 @@ impl FinderApp {
                                                             .button(rename_label.clone())
                                                             .icon(ic_rename)
                                                             .ghost()
-                                                            .small()
+                                                            .icon_only()
                                                             .tooltip(tip(&rename_label, "enter"))
                                                             .disabled(!has_selection)
                                                             .clicked()
@@ -461,7 +463,7 @@ impl FinderApp {
                                                             .button(tr0("ui.348"))
                                                             .icon(ic_copy)
                                                             .ghost()
-                                                            .small()
+                                                            .icon_only()
                                                             .tooltip(tip(&tr0("ui.348"), "cmd-c"))
                                                             .disabled(!has_selection)
                                                             .clicked()
@@ -481,7 +483,7 @@ impl FinderApp {
                                                             .button(tr0("ui.007"))
                                                             .icon(ic_cut)
                                                             .ghost()
-                                                            .small()
+                                                            .icon_only()
                                                             .tooltip(tip(&tr0("ui.007"), "cmd-x"))
                                                             .disabled(!has_selection)
                                                             .clicked()
@@ -501,7 +503,7 @@ impl FinderApp {
                                                             .button(tr0("ui.024"))
                                                             .icon(ic_delete)
                                                             .ghost()
-                                                            .small()
+                                                            .icon_only()
                                                             .tooltip(tip(
                                                                 &tr0("ui.024"),
                                                                 "cmd-backspace",
