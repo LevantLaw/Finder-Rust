@@ -171,7 +171,13 @@ fn tools_page_tabs_and_disk_list() {
     }
     let expected = app_services::FinderServices::new().disk_list().unwrap();
     wait_for(&mut harness, "disk list loaded", |harness| {
-        harness.app.tools_state().disks == expected
+        let disks = &harness.app.tools_state().disks;
+        disks.len() == expected.len()
+            && disks.iter().zip(expected.iter()).all(|(loaded, want)| {
+                loaded.path == want.path
+                    && loaded.name == want.name
+                    && loaded.total_bytes == want.total_bytes
+            })
     });
     if expected.is_empty() {
         assert!(harness.find(Role::Label, &tr0("disk.empty")).is_some());

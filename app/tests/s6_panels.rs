@@ -614,9 +614,16 @@ fn info_panel_tag_dropdown_filters_existing_tags_as_you_type() {
         harness.app.info_tags() == vec!["Urgent".to_owned()]
             && chip_close(harness, "Urgent").is_some()
     });
-    let stored = services
-        .tags_for(fixture.root.join("a.txt").to_string_lossy().into_owned())
-        .unwrap();
+    // 添加标签先更新界面再后台写回，等写回完成后再核对存储。
+    let path = fixture.root.join("a.txt").to_string_lossy().into_owned();
+    let mut stored = services.tags_for(path.clone()).unwrap();
+    for _ in 0..100 {
+        stored = services.tags_for(path.clone()).unwrap();
+        if stored.len() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].name, "Urgent");
 }
