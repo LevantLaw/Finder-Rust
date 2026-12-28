@@ -7,7 +7,6 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct DefaultFolderHandlerStatus {
     pub is_default: Option<bool>,
-    pub requires_restart: Option<bool>,
     pub is_partial: bool,
 }
 
@@ -17,11 +16,7 @@ mod native {
 
     extern "C" {
         pub fn me_free_string(value: *mut c_char);
-        pub fn me_folder_handler_status(
-            is_default: *mut c_int,
-            requires_restart: *mut c_int,
-            partial: *mut c_int,
-        ) -> c_int;
+        pub fn me_folder_handler_status(is_default: *mut c_int, partial: *mut c_int) -> c_int;
         pub fn me_set_folder_handler(ours: c_int, out_message: *mut *mut c_char) -> c_int;
     }
 
@@ -41,15 +36,11 @@ pub fn folder_handler_status() -> DefaultFolderHandlerStatus {
     #[cfg(target_os = "macos")]
     {
         let mut is_default: std::ffi::c_int = -1;
-        let mut requires_restart: std::ffi::c_int = -1;
         let mut partial: std::ffi::c_int = 0;
-        let ok = unsafe {
-            native::me_folder_handler_status(&mut is_default, &mut requires_restart, &mut partial)
-        };
+        let ok = unsafe { native::me_folder_handler_status(&mut is_default, &mut partial) };
         if ok == 0 {
             return DefaultFolderHandlerStatus {
                 is_default: None,
-                requires_restart: None,
                 is_partial: false,
             };
         }
@@ -60,7 +51,6 @@ pub fn folder_handler_status() -> DefaultFolderHandlerStatus {
         };
         DefaultFolderHandlerStatus {
             is_default: to_opt(is_default),
-            requires_restart: to_opt(requires_restart),
             is_partial: partial == 1,
         }
     }
@@ -68,7 +58,6 @@ pub fn folder_handler_status() -> DefaultFolderHandlerStatus {
     {
         DefaultFolderHandlerStatus {
             is_default: None,
-            requires_restart: None,
             is_partial: false,
         }
     }
@@ -95,5 +84,19 @@ pub fn set_folder_handler(restore: bool) -> Result<String, AppError> {
             ErrorCode::Unsupported,
             "当前平台不支持切换默认文件管理器",
         ))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_handler_status_reads_system_handlers() {
+        let status = folder_handler_status();
+        assert!(status.is_default.is_some());
+        if status.is_default == Some(true) {
+            assert!(!status.is_partial);
+        }
     }
 }

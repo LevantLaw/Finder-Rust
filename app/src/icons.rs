@@ -409,6 +409,16 @@ mod tests {
             "disk-image",
             "font",
             "executable",
+            "apk",
+            "exe",
+            "msi",
+            "dmg",
+            "pkg",
+            "ipa",
+            "deb",
+            "rpm",
+            "package",
+            "script",
             "generic",
         ] {
             let svg = icon_svg(key).unwrap_or_else(|| panic!("{key}"));

@@ -15,45 +15,25 @@ void me_free_string(char *value) {
     free(value);
 }
 
-// ---------- 默认文件管理器（LaunchServices 偏好） ----------
+// ---------- 默认文件管理器（LaunchServices 角色处理程序） ----------
 
 static const char *kAppBundleId = "top.finder-rust";
 static const char *kFinderBundleId = "com.apple.finder";
 static NSString *kFolderUti = @"public.folder";
-static NSString *kLaunchServicesDomain = @"com.apple.LaunchServices/com.apple.launchservices.secure";
+static NSString *kDirectoryUti = @"public.directory";
 
-static NSArray *MEReadFolderHandlers(NSError **outError) {
-    CFPropertyListRef value = CFPreferencesCopyValue(
-        CFSTR("LSHandlers"), (__bridge CFStringRef)kLaunchServicesDomain,
-        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (value == NULL) return @[];
-    NSArray *handlers = CFBridgingRelease(value);
-    if (![handlers isKindOfClass:[NSArray class]]) {
-        if (outError) {
-            *outError = [NSError errorWithDomain:@"FinderRust" code:1
-                userInfo:@{NSLocalizedDescriptionKey: @"LSHandlers 配置格式异常，未修改已有配置。"}];
-        }
-        return nil;
-    }
-    return handlers;
-}
-
-static NSString *MESavedFolderHandler(NSArray *handlers) {
-    NSString *found = nil;
-    for (id entry in handlers) {
-        if (![entry isKindOfClass:[NSDictionary class]]) continue;
-        NSDictionary *dict = (NSDictionary *)entry;
-        if (![dict[@"LSHandlerContentType"] isEqual:kFolderUti]) continue;
-        NSString *value = dict[@"LSHandlerRoleAll"] ?: dict[@"LSHandlerRoleViewer"];
-        if ([value isKindOfClass:[NSString class]] && value.length > 0) found = value;
-    }
-    return found;
-}
-
-static NSString *MEEffectiveFolderHandler(void) {
-    CFStringRef result = LSCopyDefaultRoleHandlerForContentType(CFSTR("public.folder"), kLSRolesAll);
+// 通过 LaunchServices 官方接口读写默认处理程序，设置后立即生效，无需注销或重启。
+static NSString *MEEffectiveHandler(NSString *uti) {
+    CFStringRef result = LSCopyDefaultRoleHandlerForContentType(
+        (__bridge CFStringRef)uti, kLSRolesAll);
     if (result == NULL) return nil;
     return CFBridgingRelease(result);
+}
+
+static BOOL MESetHandler(NSString *uti, NSString *bundleId) {
+    return LSSetDefaultRoleHandlerForContentType(
+        (__bridge CFStringRef)uti, kLSRolesAll,
+        (__bridge CFStringRef)bundleId) == noErr;
 }
 
 static NSString *MEReadFileViewer(NSError **outError) {
@@ -86,54 +66,24 @@ static BOOL MEWriteFileViewer(NSString *bundleId) {
     return CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 }
 
-static BOOL MEWriteFolderHandler(NSString *bundleId) {
-    NSArray *handlers = MEReadFolderHandlers(NULL);
-    if (handlers == nil) return NO;
-    NSMutableArray *updated = [NSMutableArray array];
-    for (id entry in handlers) {
-        if ([entry isKindOfClass:[NSDictionary class]] &&
-            [((NSDictionary *)entry)[@"LSHandlerContentType"] isEqual:kFolderUti]) {
-            continue;
-        }
-        [updated addObject:entry];
-    }
-    [updated addObject:@{
-        @"LSHandlerContentType": kFolderUti,
-        @"LSHandlerPreferredVersions": @{@"LSHandlerRoleAll": @"-"},
-        @"LSHandlerRoleAll": bundleId,
-    }];
-    CFPreferencesSetValue(CFSTR("LSHandlers"), (__bridge CFPropertyListRef)updated,
-        (__bridge CFStringRef)kLaunchServicesDomain,
-        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    return CFPreferencesSynchronize((__bridge CFStringRef)kLaunchServicesDomain,
-        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-}
-
-// isDefault/requiresRestart: -1 未知，0 否，1 是；返回 1 成功读取，0 读取失败。
+// isDefault/partial: -1 未知，0 否，1 是；返回 1 成功读取，0 读取失败。
 extern "C" __attribute__((visibility("default")))
-int me_folder_handler_status(int *outIsDefault, int *outRequiresRestart, int *outPartial) {
+int me_folder_handler_status(int *outIsDefault, int *outPartial) {
     @autoreleasepool {
         if (outIsDefault) *outIsDefault = -1;
-        if (outRequiresRestart) *outRequiresRestart = -1;
         if (outPartial) *outPartial = 0;
-        NSError *error = nil;
-        NSArray *handlers = MEReadFolderHandlers(&error);
-        if (handlers == nil) return 0;
-        NSString *saved = MESavedFolderHandler(handlers);
-        NSString *effective = MEEffectiveFolderHandler();
-        NSString *active = saved ?: effective;
-        NSString *viewer = nil;
+        NSString *folder = MEEffectiveHandler(kFolderUti);
+        NSString *directory = MEEffectiveHandler(kDirectoryUti);
         NSError *viewerError = nil;
-        viewer = MEReadFileViewer(&viewerError);
+        NSString *viewer = MEReadFileViewer(&viewerError);
         if (viewerError != nil) return 0;
-        BOOL folderIsOurs = [active.lowercaseString isEqualToString:@(kAppBundleId)];
-        BOOL viewerIsOurs = [viewer.lowercaseString isEqualToString:@(kAppBundleId)];
-        if (outIsDefault) *outIsDefault = (folderIsOurs && viewerIsOurs) ? 1 : 0;
-        if (outRequiresRestart) {
-            if (effective == nil || saved == nil) *outRequiresRestart = -1;
-            else *outRequiresRestart = [effective.lowercaseString isEqualToString:saved.lowercaseString] ? 0 : 1;
-        }
-        if (outPartial) *outPartial = (folderIsOurs != viewerIsOurs) ? 1 : 0;
+        NSString *ours = @(kAppBundleId);
+        BOOL folderIsOurs = [folder.lowercaseString isEqualToString:ours];
+        BOOL directoryIsOurs = [directory.lowercaseString isEqualToString:ours];
+        BOOL viewerIsOurs = [viewer.lowercaseString isEqualToString:ours];
+        BOOL allOurs = folderIsOurs && directoryIsOurs && viewerIsOurs;
+        if (outIsDefault) *outIsDefault = allOurs ? 1 : 0;
+        if (outPartial) *outPartial = (!allOurs && (folderIsOurs || directoryIsOurs || viewerIsOurs)) ? 1 : 0;
         return 1;
     }
 }
@@ -143,37 +93,29 @@ int me_set_folder_handler(int ours, char **outMessage) {
     if (outMessage) *outMessage = NULL;
     @autoreleasepool {
         NSString *target = ours ? @(kAppBundleId) : @(kFinderBundleId);
-        NSError *error = nil;
-        NSArray *handlers = MEReadFolderHandlers(&error);
-        if (handlers == nil) {
-            MESetError(outMessage, error.localizedDescription);
-            return 0;
-        }
-        NSString *previousFolder = MESavedFolderHandler(handlers) ?: MEEffectiveFolderHandler() ?: @(kFinderBundleId);
+        NSString *previousFolder = MEEffectiveHandler(kFolderUti) ?: @(kFinderBundleId);
+        NSString *previousDirectory = MEEffectiveHandler(kDirectoryUti) ?: @(kFinderBundleId);
         NSString *previousViewer = MEReadFileViewer(NULL);
-        NSString *nextViewer = ours ? @(kAppBundleId) : @(kFinderBundleId);
-        if (!MEWriteFolderHandler(target) || !MEWriteFileViewer(nextViewer)) {
-            MEWriteFolderHandler(previousFolder);
-            MEWriteFileViewer(previousViewer);
-            MESetError(outMessage, @"系统未保存完整的默认查看器设置。");
-            return 0;
-        }
-        NSArray *checkHandlers = MEReadFolderHandlers(NULL);
-        NSString *saved = MESavedFolderHandler(checkHandlers);
+        BOOL written = MESetHandler(kFolderUti, target) &&
+                       MESetHandler(kDirectoryUti, target) &&
+                       MEWriteFileViewer(target);
+        NSString *folder = MEEffectiveHandler(kFolderUti);
+        NSString *directory = MEEffectiveHandler(kDirectoryUti);
         NSString *viewer = MEReadFileViewer(NULL);
-        BOOL ok = [saved.lowercaseString isEqualToString:target.lowercaseString] &&
-                  (nextViewer == nil ? viewer == nil
-                                     : [viewer.lowercaseString isEqualToString:nextViewer.lowercaseString]);
+        BOOL ok = written &&
+                  [folder.lowercaseString isEqualToString:target.lowercaseString] &&
+                  [directory.lowercaseString isEqualToString:target.lowercaseString] &&
+                  [viewer.lowercaseString isEqualToString:target.lowercaseString];
         if (!ok) {
-            MEWriteFolderHandler(previousFolder);
+            MESetHandler(kFolderUti, previousFolder);
+            MESetHandler(kDirectoryUti, previousDirectory);
             MEWriteFileViewer(previousViewer);
             MESetError(outMessage, @"系统未保存完整的默认查看器设置。");
             return 0;
         }
         MESetError(outMessage, ours
-            ? @"已接管“在 Finder 中打开”请求。请重启电脑，使更改生效。"
-            : @"已恢复 Finder 为默认处理程序。请重启电脑，使更改生效。");
+            ? @"已接管“在 Finder 中打开”请求。"
+            : @"已恢复 Finder 为默认处理程序。");
         return 1;
     }
 }
-

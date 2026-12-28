@@ -438,11 +438,24 @@ const DISK_IMAGE_EXT: &[&str] = &[
     ".qcow2",
 ];
 const INSTALLER_EXT: &[&str] = &[
-    ".dmg", ".pkg", ".mpkg", ".msi", ".deb", ".rpm", ".apk", ".ipa",
+    ".dmg",
+    ".pkg",
+    ".mpkg",
+    ".msi",
+    ".exe",
+    ".deb",
+    ".rpm",
+    ".apk",
+    ".ipa",
+    ".appimage",
+    ".run",
+    ".snap",
+    ".msix",
+    ".appx",
 ];
 const SOURCE_EXT: &[&str] = &[
     ".cs", ".js", ".ts", ".py", ".java", ".cpp", ".h", ".go", ".rs", ".swift", ".kt", ".css",
-    ".scss", ".less",
+    ".scss", ".less", ".sh", ".bash", ".zsh", ".fish", ".bat", ".cmd", ".ps1", ".psm1",
 ];
 const WEB_EXT: &[&str] = &[".html", ".htm", ".xhtml", ".mhtml", ".mht", ".webarchive"];
 const DATA_EXT: &[&str] = &[".json", ".jsonl", ".ndjson", ".geojson", ".xml"];
@@ -1114,6 +1127,9 @@ mod tests {
             entry("f.zip", EntryKind::File, 0.0, 0.0),
             entry("g.dmg", EntryKind::File, 0.0, 0.0),
             entry("h.iso", EntryKind::File, 0.0, 0.0),
+            entry("i.exe", EntryKind::File, 0.0, 0.0),
+            entry("j.apk", EntryKind::File, 0.0, 0.0),
+            entry("k.sh", EntryKind::File, 0.0, 0.0),
         ];
         let settings = SortSettings {
             group_field: GroupField::Type,
@@ -1132,7 +1148,8 @@ mod tests {
                 "spreadsheet",
                 "archive",
                 "installer",
-                "disk_image"
+                "disk_image",
+                "source"
             ]
         );
         assert_eq!(group_label_key("markdown"), "group.markdown");
@@ -1145,7 +1162,39 @@ mod tests {
             .iter()
             .find(|group| group.key == "installer")
             .expect("installer group");
-        assert_eq!(names(&installer.entries), vec!["g.dmg"]);
+        assert_eq!(names(&installer.entries), vec!["g.dmg", "i.exe", "j.apk"]);
+    }
+
+    #[test]
+    fn group_entries_by_type_puts_scripts_with_source() {
+        let sorted = vec![
+            entry("a.rs", EntryKind::File, 0.0, 0.0),
+            entry("b.sh", EntryKind::File, 0.0, 0.0),
+            entry("c.bat", EntryKind::File, 0.0, 0.0),
+            entry("d.ps1", EntryKind::File, 0.0, 0.0),
+            entry("e.msi", EntryKind::File, 0.0, 0.0),
+            entry("f.deb", EntryKind::File, 0.0, 0.0),
+        ];
+        let settings = SortSettings {
+            group_field: GroupField::Type,
+            sort_priority: SortPriority::Folders,
+            ..DEFAULT_SORT
+        };
+        let groups = group_entries(&sorted, settings, 0, zh_group_label);
+        let source = groups
+            .iter()
+            .find(|group| group.key == "source")
+            .expect("source group");
+        assert_eq!(
+            names(&source.entries),
+            vec!["a.rs", "b.sh", "c.bat", "d.ps1"]
+        );
+        let installer = groups
+            .iter()
+            .find(|group| group.key == "installer")
+            .expect("installer group");
+        assert_eq!(names(&installer.entries), vec!["e.msi", "f.deb"]);
+        assert!(!groups.iter().any(|group| group.key == "other"));
     }
 
     #[test]

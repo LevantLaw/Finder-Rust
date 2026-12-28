@@ -1083,7 +1083,7 @@ impl FinderApp {
                                             info::kind_text(&entry),
                                             crate::logic::format::format_size(stats.bytes as f64)
                                         ),
-                                        None => info::kind_text(&entry).to_owned(),
+                                        None => info::kind_text(&entry),
                                     }
                                 } else {
                                     format!(

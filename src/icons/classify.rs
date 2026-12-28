@@ -25,6 +25,16 @@ pub const KNOWN_KEYS: &[&str] = &[
     "disk-image",
     "font",
     "executable",
+    "apk",
+    "exe",
+    "msi",
+    "dmg",
+    "pkg",
+    "ipa",
+    "deb",
+    "rpm",
+    "package",
+    "script",
     "generic",
 ];
 
@@ -91,13 +101,22 @@ fn extension_key(ext: &str) -> &'static str {
         "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "code-cpp",
         "rs" => "code-rs",
         "rb" | "go" | "kt" | "swift" | "c" | "h" | "mm" | "html" | "htm" | "css" | "scss"
-        | "less" | "json" | "sh" | "zsh" | "fish" | "sql" | "lua" | "php" | "vue" | "svelte"
-        | "axaml" | "xaml" => "code",
+        | "less" | "json" | "sql" | "lua" | "php" | "vue" | "svelte" | "axaml" | "xaml" => "code",
+        "sh" | "bash" | "zsh" | "fish" | "bat" | "cmd" | "ps1" | "psm1" => "script",
         "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lz" | "lzma" | "lzw"
         | "arc" | "arj" | "ace" | "cab" | "tgz" => "archive",
-        "dmg" | "iso" | "img" | "vhd" | "vmdk" => "disk-image",
+        "dmg" => "dmg",
+        "iso" | "img" | "vhd" | "vmdk" => "disk-image",
         "ttf" | "otf" | "ttc" | "woff" | "woff2" => "font",
-        "exe" | "app" | "command" | "bat" | "cmd" => "executable",
+        "exe" => "exe",
+        "apk" | "xapk" | "apks" | "aab" => "apk",
+        "msi" | "msix" | "appx" => "msi",
+        "pkg" | "mpkg" => "pkg",
+        "ipa" => "ipa",
+        "deb" => "deb",
+        "rpm" => "rpm",
+        "appimage" | "run" | "snap" => "package",
+        "app" | "command" => "executable",
         _ => "generic",
     }
 }

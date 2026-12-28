@@ -24,52 +24,62 @@ pub enum IconDescriptor {
     Thumbnail,
 }
 
-const KIND_LABELS: &[(&str, &str)] = &[
-    ("image", "图像"),
-    ("video", "视频"),
-    ("audio", "音频"),
-    ("pdf", "PDF 文档"),
-    ("doc", "文稿"),
-    ("sheet", "表格"),
-    ("slide", "演示文稿"),
-    ("text", "纯文本文稿"),
-    ("markdown", "Markdown 文稿"),
-    ("code", "源代码"),
-    ("archive", "归档"),
-    ("disk-image", "磁盘映像"),
-    ("font", "字体"),
-    ("executable", "应用程序"),
-    ("generic", "文件"),
+const KIND_LABEL_KEYS: &[(&str, &str)] = &[
+    ("image", "p2-kind-image"),
+    ("video", "p2-kind-video"),
+    ("audio", "p2-kind-audio"),
+    ("pdf", "p2-kind-pdf"),
+    ("doc", "p2-kind-doc"),
+    ("sheet", "p2-kind-sheet"),
+    ("slide", "p2-kind-slide"),
+    ("text", "p2-kind-text"),
+    ("markdown", "p2-kind-markdown"),
+    ("code", "p2-kind-code"),
+    ("archive", "p2-kind-archive"),
+    ("disk-image", "p2-kind-diskImage"),
+    ("font", "p2-kind-font"),
+    ("executable", "p2-kind-executable"),
+    ("apk", "p2-kind-apk"),
+    ("exe", "p2-kind-exe"),
+    ("msi", "p2-kind-msi"),
+    ("dmg", "p2-kind-dmg"),
+    ("pkg", "p2-kind-pkg"),
+    ("ipa", "p2-kind-ipa"),
+    ("deb", "p2-kind-deb"),
+    ("rpm", "p2-kind-rpm"),
+    ("package", "p2-kind-package"),
+    ("script", "p2-kind-script"),
+    ("generic", "p2-kind-generic"),
 ];
 
-fn file_type_label(key: &str) -> &'static str {
+fn file_type_label_key(key: &str) -> &'static str {
     if key.starts_with("code-") {
-        return "源代码";
+        return "p2-kind-code";
     }
-    KIND_LABELS
+    KIND_LABEL_KEYS
         .iter()
         .find(|(k, _)| *k == key)
         .map(|(_, label)| *label)
-        .unwrap_or("文件")
+        .unwrap_or("p2-kind-generic")
 }
 
-/// 把条目的种类与图标描述符翻译成界面上的「种类」文案。
-pub fn kind_label(kind: EntryKind, icon: &IconDescriptor) -> &'static str {
+/// 把条目的种类与图标描述符映射成「种类」文案的翻译键，由界面层翻译。
+pub fn kind_label_key(kind: EntryKind, icon: &IconDescriptor) -> &'static str {
     if kind == EntryKind::Directory {
-        return "文件夹";
+        return "p2-kind-folder";
     }
     if kind == EntryKind::Symlink {
-        return "替身";
+        return "p2-kind-alias";
     }
     match icon {
-        IconDescriptor::FileType { key } => file_type_label(key),
+        IconDescriptor::FileType { key } => file_type_label_key(key),
         IconDescriptor::Composite { base, .. } => match base.as_ref() {
-            IconDescriptor::FileType { key } => file_type_label(key),
-            _ => "文件",
+            IconDescriptor::FileType { key } => file_type_label_key(key),
+            _ => "p2-kind-generic",
         },
-        IconDescriptor::AppIcon => "应用程序",
-        IconDescriptor::Thumbnail => "媒体文件",
-        _ => "文件",
+        IconDescriptor::AppIcon => "p2-kind-executable",
+        IconDescriptor::Thumbnail => "p2-kind-media",
+        _ => "p2-kind-generic",
     }
 }
 
@@ -323,46 +333,53 @@ mod tests {
     }
 
     #[test]
-    fn kind_label_maps_icon_and_kind() {
+    fn kind_label_key_maps_icon_and_kind() {
+        let file = |key: &str| IconDescriptor::FileType {
+            key: key.to_string(),
+        };
         assert_eq!(
-            kind_label(
-                EntryKind::File,
-                &IconDescriptor::FileType {
-                    key: "image".to_string()
-                }
-            ),
-            "图像"
+            kind_label_key(EntryKind::File, &file("image")),
+            "p2-kind-image"
         );
         assert_eq!(
-            kind_label(
-                EntryKind::File,
-                &IconDescriptor::FileType {
-                    key: "code-rs".to_string()
-                }
-            ),
-            "源代码"
+            kind_label_key(EntryKind::File, &file("code-rs")),
+            "p2-kind-code"
         );
         assert_eq!(
-            kind_label(EntryKind::Directory, &IconDescriptor::Folder),
-            "文件夹"
+            kind_label_key(EntryKind::File, &file("disk-image")),
+            "p2-kind-diskImage"
+        );
+        assert_eq!(kind_label_key(EntryKind::File, &file("apk")), "p2-kind-apk");
+        assert_eq!(kind_label_key(EntryKind::File, &file("exe")), "p2-kind-exe");
+        assert_eq!(kind_label_key(EntryKind::File, &file("msi")), "p2-kind-msi");
+        assert_eq!(kind_label_key(EntryKind::File, &file("dmg")), "p2-kind-dmg");
+        assert_eq!(kind_label_key(EntryKind::File, &file("pkg")), "p2-kind-pkg");
+        assert_eq!(kind_label_key(EntryKind::File, &file("ipa")), "p2-kind-ipa");
+        assert_eq!(kind_label_key(EntryKind::File, &file("deb")), "p2-kind-deb");
+        assert_eq!(kind_label_key(EntryKind::File, &file("rpm")), "p2-kind-rpm");
+        assert_eq!(
+            kind_label_key(EntryKind::File, &file("package")),
+            "p2-kind-package"
         );
         assert_eq!(
-            kind_label(
-                EntryKind::Symlink,
-                &IconDescriptor::FileType {
-                    key: "generic".to_string()
-                }
-            ),
-            "替身"
+            kind_label_key(EntryKind::File, &file("script")),
+            "p2-kind-script"
         );
         assert_eq!(
-            kind_label(
-                EntryKind::File,
-                &IconDescriptor::FileType {
-                    key: "unknown-key".to_string()
-                }
-            ),
-            "文件"
+            kind_label_key(EntryKind::Directory, &IconDescriptor::Folder),
+            "p2-kind-folder"
+        );
+        assert_eq!(
+            kind_label_key(EntryKind::Symlink, &file("generic")),
+            "p2-kind-alias"
+        );
+        assert_eq!(
+            kind_label_key(EntryKind::File, &file("unknown-key")),
+            "p2-kind-generic"
+        );
+        assert_eq!(
+            kind_label_key(EntryKind::File, &IconDescriptor::Thumbnail),
+            "p2-kind-media"
         );
     }
 

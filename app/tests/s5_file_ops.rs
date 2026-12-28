@@ -1214,7 +1214,7 @@ fn folder_selection_shows_total_size_in_status_and_info() {
     assert!(harness.find(Role::Label, "1 selected · 2 KB").is_some());
     harness.click(Role::Button, "Get Info");
     wait_for(&mut harness, "folder info size", |harness| {
-        harness.find(Role::Label, "文件夹 · 2 KB").is_some()
+        harness.find(Role::Label, "Folder · 2 KB").is_some()
     });
     harness.shortcut(Shortcut::parse("cmd-a").unwrap());
     wait_for(&mut harness, "multi selection folder size", |harness| {

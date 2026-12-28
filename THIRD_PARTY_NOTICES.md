@@ -4,6 +4,10 @@
 
 除下文列出的编程语言标记外，`app/assets/icons/` 下的文件类型与文件夹图标是本项目按 Arke 的扁平分层思路自行绘制的原创图形，不包含 Microsoft Fluent、Arke 或其他第三方图标素材，随本项目以 MIT 协议发布。
 
+## Simple Icons（安装包图标里的平台标志）
+
+`docs/artifacts/icons.html` 的「安装包」一节中，纸页上的 Android、Apple、Debian、Red Hat 标志取自 [Simple Icons](https://simpleicons.org)（CC0 1.0，公共领域贡献，无署名要求）；Windows 四格窗为本项目自绘。标志的商标权仍归各自权利人所有。
+
 ## Devicon
 
 `app/assets/icons/code-{cs,js,ts,py,java,cpp,rs}.svg` 中的编程语言标记来自 [Devicon](https://github.com/devicons/devicon)，按原图缩放后放入本项目的文件类型卡片。Devicon 以 MIT 协议发布；该许可覆盖图标版权，语言名称与标志的商标权仍归各自权利人所有。

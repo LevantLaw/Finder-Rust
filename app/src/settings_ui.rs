@@ -438,14 +438,7 @@ fn render_general(ui: &mut Ui<'_>, d: &mut GeneralData, actions: &mut Vec<Settin
             });
         });
         if !d.manager_message.is_empty() {
-            if d.manager_restart_pending {
-                let accent = ui.theme().accent;
-                ui.text(d.manager_message.as_str())
-                    .text_sm()
-                    .text_color(accent);
-            } else {
-                note(ui, d.manager_message.as_str());
-            }
+            note(ui, d.manager_message.as_str());
         }
     });
 

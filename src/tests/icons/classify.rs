@@ -74,7 +74,8 @@ fn extension_mapping_is_case_insensitive() {
 fn every_mapped_key_is_known() {
     for name in [
         "a.png", "a.mp4", "a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.md", "a.cs", "a.js", "a.ts",
-        "a.py", "a.java", "a.cpp", "a.rs", "a.zip", "a.dmg", "a.ttf", "a.exe", "a.bin",
+        "a.py", "a.java", "a.cpp", "a.rs", "a.zip", "a.dmg", "a.ttf", "a.exe", "a.apk", "a.msi",
+        "a.deb", "a.rpm", "a.pkg", "a.ipa", "a.dmg", "a.iso", "a.sh", "a.bat", "a.bin",
     ] {
         let key = file_type_key(name);
         assert!(KNOWN_KEYS.contains(&key), "unknown key {key} for {name}");
@@ -92,6 +93,27 @@ fn language_extensions_use_language_icons() {
         ("main.cpp", "code-cpp"),
         ("lib.rs", "code-rs"),
         ("other.rb", "code"),
+    ] {
+        assert_eq!(file_type_key(name), key, "{name}");
+    }
+
+    for (name, key) in [
+        ("app-debug.apk", "apk"),
+        ("setup.exe", "exe"),
+        ("installer.msi", "msi"),
+        ("setup.msix", "msi"),
+        ("app.appx", "msi"),
+        ("disk.dmg", "dmg"),
+        ("installer.pkg", "pkg"),
+        ("installer.mpkg", "pkg"),
+        ("app.ipa", "ipa"),
+        ("pkg.deb", "deb"),
+        ("pkg.rpm", "rpm"),
+        ("app.appimage", "package"),
+        ("app.snap", "package"),
+        ("run.sh", "script"),
+        ("build.bat", "script"),
+        ("deploy.ps1", "script"),
     ] {
         assert_eq!(file_type_key(name), key, "{name}");
     }

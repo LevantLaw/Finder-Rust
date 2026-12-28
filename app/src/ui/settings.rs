@@ -1598,12 +1598,6 @@ pub(super) fn build_page_data(services: &FinderServices, page: SettingsPage) -> 
             let view = default_manager_view(&status);
             d.manager_is_default = view.checked;
             d.manager_status_known = view.known;
-            d.manager_restart_pending = matches!(
-                view.hint,
-                Some(
-                    "settings.default_manager.pending" | "settings.default_manager.restore_pending"
-                )
-            );
             d.manager_message = crate::state::manager_status_text(&status, "");
             d.permissions = crate::permissions::probe_all();
             if let Ok(raw) = services.database_storage_status() {

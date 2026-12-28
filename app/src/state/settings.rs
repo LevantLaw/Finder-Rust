@@ -124,8 +124,6 @@ pub struct GeneralData {
     pub manager_is_default: bool,
     pub manager_message: String,
     pub manager_status_known: bool,
-    /// 默认管理器的提示是否在等重启应用生效（用强调色显示）。
-    pub manager_restart_pending: bool,
     pub db_status: String,
     pub db_message: String,
     pub busy: bool,
@@ -150,7 +148,6 @@ impl Default for GeneralData {
             manager_is_default: false,
             manager_message: String::new(),
             manager_status_known: false,
-            manager_restart_pending: false,
             db_status: String::new(),
             db_message: String::new(),
             busy: false,
@@ -954,23 +951,16 @@ pub struct DefaultManagerView {
     pub hint: Option<&'static str>,
 }
 
-/// 把 `DefaultFolderHandlerStatus` 的三种 `is_default` 取值与 `requires_restart`/`is_partial`
-/// 映射为开关与提示。
+/// 把 `DefaultFolderHandlerStatus` 的三种 `is_default` 取值与 `is_partial` 映射为开关与提示。
 pub fn default_manager_view(
     status: &app_services::settings_system::DefaultFolderHandlerStatus,
 ) -> DefaultManagerView {
-    let known = status.is_default.is_some() && status.requires_restart.is_some();
+    let known = status.is_default.is_some();
     let checked = status.is_default == Some(true);
     let hint = if !known {
         Some("settings.default_manager.read_failed")
     } else if status.is_partial {
         Some("settings.default_manager.partial")
-    } else if status.requires_restart == Some(true) {
-        Some(if checked {
-            "settings.default_manager.pending"
-        } else {
-            "settings.default_manager.restore_pending"
-        })
     } else {
         None
     };
@@ -981,7 +971,7 @@ pub fn default_manager_view(
     }
 }
 
-/// 默认管理器状态文本：未知状态、部分接管、需重启，否则用服务返回的消息。
+/// 默认管理器状态文本：未知状态、部分接管，否则用服务返回的消息。
 pub fn manager_status_text(
     status: &app_services::settings_system::DefaultFolderHandlerStatus,
     message: &str,
@@ -997,47 +987,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_manager_view_maps_three_is_default_values_and_restart() {
+    fn default_manager_view_maps_three_is_default_values_and_partial() {
         use app_services::settings_system::DefaultFolderHandlerStatus as Status;
-        let status = |is_default, requires_restart, is_partial| Status {
+        let status = |is_default, is_partial| Status {
             is_default,
-            requires_restart,
             is_partial,
         };
         // 三种 is_default 取值：未知、是、否。
-        let unknown = default_manager_view(&status(None, Some(false), false));
+        let unknown = default_manager_view(&status(None, false));
         assert!(!unknown.known && !unknown.checked);
         assert_eq!(unknown.hint, Some("settings.default_manager.read_failed"));
-        let yes = default_manager_view(&status(Some(true), Some(false), false));
+        let yes = default_manager_view(&status(Some(true), false));
         assert!(yes.known && yes.checked);
         assert_eq!(yes.hint, None);
-        let no = default_manager_view(&status(Some(false), Some(false), false));
+        let no = default_manager_view(&status(Some(false), false));
         assert!(no.known && !no.checked);
         assert_eq!(no.hint, None);
-        // requires_restart：未知按读取失败，true 按开关区分接管/恢复待重启。
+        // is_partial 优先于开关状态。
         assert_eq!(
-            default_manager_view(&status(Some(true), None, false)).hint,
-            Some("settings.default_manager.read_failed")
-        );
-        assert_eq!(
-            default_manager_view(&status(Some(true), Some(true), false)).hint,
-            Some("settings.default_manager.pending")
-        );
-        assert_eq!(
-            default_manager_view(&status(Some(false), Some(true), false)).hint,
-            Some("settings.default_manager.restore_pending")
-        );
-        // is_partial 优先于重启提示。
-        assert_eq!(
-            default_manager_view(&status(Some(true), Some(true), true)).hint,
+            default_manager_view(&status(Some(true), true)).hint,
             Some("settings.default_manager.partial")
         );
+        assert_eq!(manager_status_text(&status(Some(true), false), "ok"), "ok");
         assert_eq!(
-            manager_status_text(&status(Some(true), Some(false), false), "ok"),
-            "ok"
-        );
-        assert_eq!(
-            manager_status_text(&status(None, Some(false), false), "ok"),
+            manager_status_text(&status(None, false), "ok"),
             crate::i18n::tr0("settings.default_manager.read_failed")
         );
     }

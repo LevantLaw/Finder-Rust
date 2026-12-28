@@ -137,8 +137,11 @@ fn logic_icon(icon: &contracts::IconDescriptor) -> IconDescriptor {
 }
 
 /// 条目种类文案。
-pub fn kind_text(entry: &FileEntry) -> &'static str {
-    format::kind_label(logic_kind(entry.kind), &logic_icon(&entry.icon))
+pub fn kind_text(entry: &FileEntry) -> String {
+    crate::i18n::tr0(format::kind_label_key(
+        logic_kind(entry.kind),
+        &logic_icon(&entry.icon),
+    ))
 }
 
 /// 条目大小文案；目录不计算大小，显示破折号。
@@ -327,6 +330,7 @@ mod tests {
 
     #[test]
     fn formats_kind_size_and_time() {
+        crate::i18n::install_for("zh-CN");
         let dir = file_entry(
             ContractEntryKind::Directory,
             4096,
